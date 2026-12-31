@@ -1,5 +1,7 @@
 import { getOrCreateUser, listUsers } from '../utils/db.js';
 import { formatMoney, xpForNextLevel, renderProgressBar } from '../utils/economy.js';
+import { buildCard, SYMBOLS, treeList } from '../utils/symbols.js';
+import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
 export default {
   meta: {
@@ -9,7 +11,7 @@ export default {
     role: 0,
     category: 'Economy',
     cooldown: 3,
-    description: 'Check your wallet balance, bank savings, net worth, global rank, and XP progress.',
+    description: 'Check wallet, bank, net worth, global rank, and XP progress card.',
   },
   async execute({ args, event, user, reply }) {
     const mentionId = Object.keys(event.mentions || {})[0];
@@ -27,16 +29,17 @@ export default {
     const neededXp = xpForNextLevel(target.level || 1);
     const bar = renderProgressBar(target.xp || 0, neededXp, 10);
 
-    const lines = [
-      `BALANCE · ${target.name}`,
-      `────────────────────`,
-      `Wallet: ${formatMoney(wallet)}`,
-      `Bank: ${formatMoney(bank)}`,
-      `Net Worth: ${formatMoney(netWorth)}`,
-      `Global Rank: ${rankText}`,
-      `Level ${target.level || 1}: [${bar}] ${target.xp || 0}/${neededXp} XP`,
-    ];
-
-    return reply(lines.join('\n'));
+    return reply(
+      buildCard({
+        title: `${SYMBOLS.money} ${toSansBold('BALANCE')} ${SYMBOLS.smallDot} ${target.name}`,
+        body: treeList([
+          `${toSmallCaps('wallet')}: ${toSansBold(formatMoney(wallet))}`,
+          `${toSmallCaps('bank')}: ${formatMoney(bank)}`,
+          `${toSmallCaps('net worth')}: ${formatMoney(netWorth)}`,
+          `${toSmallCaps('global rank')}: ${rankText}`,
+          `Lv.${target.level || 1} [${bar}] ${target.xp || 0}/${neededXp} XP`,
+        ]),
+      })
+    );
   },
 };

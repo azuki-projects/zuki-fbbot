@@ -1,4 +1,6 @@
 import { saveThread } from '../utils/db.js';
+import { buildCard, SYMBOLS, treeList } from '../utils/symbols.js';
+import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
 export default {
   meta: {
@@ -22,23 +24,23 @@ export default {
       await saveThread(thread.threadID, { prefixOverride: next });
       return reply(
         next
-          ? `Group prefix override set to "${next}".`
-          : `Group prefix override cleared. Now using global prefix "${config.prefix || 'none'}".`
+          ? `${SYMBOLS.check} Group prefix override set to "${next}".`
+          : `${SYMBOLS.check} Group prefix override cleared. Now using global "${config.prefix || 'none'}".`
       );
     }
 
     return reply(
-      [
-        `GROUP THREAD INFO`,
-        `────────────────────`,
-        `Name: ${thread.name || 'Group Chat'}`,
-        `Thread ID: ${thread.threadID}`,
-        `Messages Seen: ${thread.messageCount || 0}`,
-        `Custom Prefix: ${thread.prefixOverride || 'Default'}`,
-        `Welcome Sent: ${thread.welcomeSent ? 'Yes' : 'No'}`,
-        `Auto Nickname: ${thread.autoNicknameSet ? 'Set' : 'Pending'}`,
-        `Status: ${thread.banned ? `Banned (${thread.banReason || 'No reason'})` : 'Active'}`,
-      ].join('\n')
+      buildCard({
+        title: `${SYMBOLS.group} ${toSansBold(thread.name || 'Group Chat')}`,
+        subtitle: `ID ${thread.threadID}`,
+        body: treeList([
+          `${toSmallCaps('messages')}: ${thread.messageCount || 0}`,
+          `${toSmallCaps('custom prefix')}: ${thread.prefixOverride || 'Default'}`,
+          `${toSmallCaps('welcome')}: ${thread.welcomeSent ? `${SYMBOLS.check} Sent` : 'No'}`,
+          `${toSmallCaps('auto-nick')}: ${thread.autoNicknameSet ? `${SYMBOLS.check} Set` : 'Pending'}`,
+          `${toSmallCaps('status')}: ${thread.banned ? `${SYMBOLS.ban} Banned` : `${SYMBOLS.check} Active`}`,
+        ]),
+      })
     );
   },
 };

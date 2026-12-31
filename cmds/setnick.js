@@ -1,4 +1,5 @@
 import { setBotNickname } from '../utils/messenger.js';
+import { SYMBOLS } from '../utils/symbols.js';
 
 export default {
   meta: {
@@ -12,13 +13,9 @@ export default {
   },
   async execute({ api, args, event, botUid, displayPrefix, reply }) {
     const nick = args.join(' ').trim();
-    if (!nick) {
-      return reply(`Usage: ${displayPrefix}setnick <new nickname>`);
-    }
+    if (!nick) return reply(`Usage: ${displayPrefix}setnick <new nickname>`);
     const ok = await setBotNickname(api, nick, event.threadID, botUid);
-    if (ok) {
-      return reply(`Bot nickname updated to "${nick}".`);
-    }
-    return reply('Facebook did not allow updating the nickname in this thread.');
+    if (ok) return reply(`${SYMBOLS.check} Bot nickname updated to "${nick}".`);
+    return reply(`${SYMBOLS.cross} Facebook did not allow updating the nickname in this thread.`);
   },
 };

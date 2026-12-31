@@ -1,6 +1,8 @@
 import { getOrCreateUser, saveUser } from '../utils/db.js';
 import { formatDuration, formatMoney, hasActiveBuff } from '../utils/economy.js';
 import { ECONOMY_DEFAULTS } from '../data/config.js';
+import { buildCard, SYMBOLS } from '../utils/symbols.js';
+import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
 export default {
   meta: {
@@ -16,32 +18,28 @@ export default {
     const now = Date.now();
     const last = user.lastRob ? new Date(user.lastRob).getTime() : 0;
     if (last && now - last < ECONOMY_DEFAULTS.robCooldownMs) {
-      return reply(`Cool down first. You can attempt another heist in ${formatDuration(ECONOMY_DEFAULTS.robCooldownMs - (now - last))}.`);
+      return reply(`${SYMBOLS.cooldown} Try another heist in ${formatDuration(ECONOMY_DEFAULTS.robCooldownMs - (now - last))}.`);
     }
 
     const mentionId = Object.keys(event.mentions || {})[0];
     const targetId = mentionId || args.find((a) => /^\d{5,25}$/.test(a));
-    if (!targetId) {
-      return reply(`Usage: ${displayPrefix}rob <@mention | uid>`);
-    }
-    if (targetId === user.uid) {
-      return reply('You cannot rob yourself.');
-    }
+    if (!targetId) return reply(`Usage: ${displayPrefix}rob <@mention | uid>`);
+    if (targetId === user.uid) return reply(`${SYMBOLS.cross} You cannot rob yourself.`);
 
     const wallet = Math.floor(user.balance || 0);
     if (wallet < 200) {
-      return reply(`You need at least ${formatMoney(200)} in your wallet to cover potential heist fines.`);
+      return reply(`${SYMBOLS.cross} You need at least ${formatMoney(200)} in your wallet for potential fines.`);
     }
 
     const target = await getOrCreateUser(targetId);
     if (hasActiveBuff(target, 'shieldUntil')) {
       await saveUser(user.uid, { lastRob: new Date(now) });
-      return reply(`${target.name} has an active Vault Padlock! Your attempt was blocked.`);
+      return reply(`${SYMBOLS.shield} ${target.name} has an active Vault Padlock! Heist blocked.`);
     }
 
     const targetWallet = Math.floor(target.balance || 0);
     if (targetWallet < 150) {
-      return reply(`${target.name} does not have enough coins in their wallet to rob.`);
+      return reply(`${SYMBOLS.info} ${target.name} does not have enough coins in their wallet to rob.`);
     }
 
     const success = Math.random() < 0.42;
@@ -54,11 +52,15 @@ export default {
         totalWon: (user.totalWon || 0) + stolen,
         lastRob: new Date(now),
       });
-      await saveUser(targetId, {
-        balance: targetWallet - stolen,
-      });
+      await saveUser(targetId, { balance: targetWallet - stolen });
       return reply(
-        `HEIST SUCCESS\nYou stole ${formatMoney(stolen)} from ${target.name}!\nYour Wallet: ${formatMoney(wallet + stolen)}`
+        buildCard({
+          title: `${SYMBOLS.check} ${toSansBold('HEIST SUCCESS')}`,
+          body: [
+            `Stole ${toSansBold(formatMoney(stolen))} from ${target.name}!`,
+            `${toSmallCaps('wallet')}: ${formatMoney(wallet + stolen)}`,
+          ],
+        })
       );
     }
 
@@ -70,7 +72,13 @@ export default {
       lastRob: new Date(now),
     });
     return reply(
-      `CAUGHT!\nYou failed to rob ${target.name} and paid a ${formatMoney(fine)} fine.\nYour Wallet: ${formatMoney(wallet - fine)}`
+      buildCard({
+        title: `${SYMBOLS.cross} ${toSansBold('CAUGHT!')}`,
+        body: [
+          `Failed to rob ${target.name} and paid a ${formatMoney(fine)} fine.`,
+          `${toSmallCaps('wallet')}: ${formatMoney(wallet - fine)}`,
+        ],
+      })
     );
   },
 };

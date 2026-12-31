@@ -1,5 +1,7 @@
 import { saveUser } from '../utils/db.js';
 import { formatMoney, parseBetAmount } from '../utils/economy.js';
+import { buildCard, SYMBOLS, treeList } from '../utils/symbols.js';
+import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
 export default {
   meta: {
@@ -19,7 +21,7 @@ export default {
 
     const amount = parseBetAmount(args[0], bank, Number.MAX_SAFE_INTEGER);
     if (!amount || amount > bank) {
-      return reply(`Invalid amount. You currently have ${formatMoney(bank)} in your bank.`);
+      return reply(`${SYMBOLS.cross} Invalid amount. Bank has ${formatMoney(bank)}.`);
     }
 
     const nextBank = bank - amount;
@@ -27,7 +29,13 @@ export default {
     await saveUser(user.uid, { balance: nextWallet, bank: nextBank });
 
     return reply(
-      `Withdrew ${formatMoney(amount)} to your wallet.\nWallet: ${formatMoney(nextWallet)}\nBank: ${formatMoney(nextBank)}`
+      buildCard({
+        title: `${SYMBOLS.money} ${toSansBold('WITHDREW')} ${formatMoney(amount)}`,
+        body: treeList([
+          `${toSmallCaps('wallet')}: ${toSansBold(formatMoney(nextWallet))}`,
+          `${toSmallCaps('bank')}: ${formatMoney(nextBank)}`,
+        ]),
+      })
     );
   },
 };

@@ -1,6 +1,8 @@
 import { saveUser } from '../utils/db.js';
 import { addXp, formatMoney, parseBetAmount } from '../utils/economy.js';
 import { RANKS, SUITS } from '../data/cards.js';
+import { buildCard, SYMBOLS } from '../utils/symbols.js';
+import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
 function buildDeck() {
   const deck = [];
@@ -35,9 +37,7 @@ function handValue(hand) {
 }
 
 function renderHand(hand, hideSecond = false) {
-  return hand
-    .map((card, i) => (hideSecond && i === 1 ? '[??]' : `${card.rank}${card.suit}`))
-    .join(' ');
+  return hand.map((card, i) => (hideSecond && i === 1 ? '[??]' : `${card.rank}${card.suit}`)).join(' ');
 }
 
 async function settleGame({ user, bet, outcome, delta, playerHand, dealerHand, reply }) {
@@ -54,15 +54,17 @@ async function settleGame({ user, bet, outcome, delta, playerHand, dealerHand, r
     level: xpUpdate.level,
   });
 
-  const lines = [
-    `BLACKJACK · ${outcome}`,
-    `────────────────────`,
-    `Dealer (${handValue(dealerHand)}): ${renderHand(dealerHand)}`,
-    `You (${handValue(playerHand)}): ${renderHand(playerHand)}`,
-    `Bet: ${formatMoney(bet)} · Net: ${delta >= 0 ? '+' : '-'}${formatMoney(Math.abs(delta))}`,
-    `Wallet: ${formatMoney(nextBalance)}`,
-  ];
-  return reply(lines.join('\n'));
+  return reply(
+    buildCard({
+      title: `${SYMBOLS.cards} ${toSansBold('BLACKJACK')} ${SYMBOLS.smallDot} ${outcome}`,
+      body: [
+        `${toSmallCaps('dealer')} (${handValue(dealerHand)}): ${renderHand(dealerHand)}`,
+        `${toSmallCaps('you')} (${handValue(playerHand)}): ${renderHand(playerHand)}`,
+        `${toSmallCaps('bet')}: ${formatMoney(bet)} ${SYMBOLS.smallDot} ${toSmallCaps('net')}: ${delta >= 0 ? '+' : '-'}${formatMoney(Math.abs(delta))}`,
+        `${toSmallCaps('wallet')}: ${formatMoney(nextBalance)}`,
+      ],
+    })
+  );
 }
 
 export default {
@@ -73,7 +75,7 @@ export default {
     role: 0,
     category: 'Games',
     cooldown: 5,
-    description: 'Play full Blackjack against the dealer by replying hit, stand, or double.',
+    description: 'Play styled Blackjack against the dealer by replying hit, stand, or double.',
   },
   async execute({ args, user, displayPrefix, reply, registerReply }) {
     const wallet = Math.floor(user.balance || 0);
@@ -82,8 +84,8 @@ export default {
     }
 
     const bet = parseBetAmount(args[0], wallet, 250000);
-    if (!bet || bet < 20) return reply(`Minimum bet is ${formatMoney(20)}.`);
-    if (bet > wallet) return reply(`Insufficient balance. Wallet has ${formatMoney(wallet)}.`);
+    if (!bet || bet < 20) return reply(`${SYMBOLS.cross} Minimum bet is ${formatMoney(20)}.`);
+    if (bet > wallet) return reply(`${SYMBOLS.cross} Insufficient balance. Wallet has ${formatMoney(wallet)}.`);
 
     const deck = buildDeck();
     const playerHand = [deck.pop(), deck.pop()];
@@ -91,12 +93,11 @@ export default {
     const pTotal = handValue(playerHand);
 
     if (pTotal === 21) {
-      const bonus = Math.floor(bet * 1.5);
       return settleGame({
         user,
         bet,
-        outcome: 'BLACKJACK (3:2)!',
-        delta: bonus,
+        outcome: `${SYMBOLS.crown} BLACKJACK 3:2!`,
+        delta: Math.floor(bet * 1.5),
         playerHand,
         dealerHand,
         reply,
@@ -104,18 +105,19 @@ export default {
     }
 
     const sent = await reply(
-      [
-        `BLACKJACK · BET ${formatMoney(bet)}`,
-        `────────────────────`,
-        `Dealer (?): ${renderHand(dealerHand, true)}`,
-        `You (${pTotal}): ${renderHand(playerHand)}`,
-        `Reply to this message with: hit · stand · double`,
-      ].join('\n')
+      buildCard({
+        title: `${SYMBOLS.cards} ${toSansBold('BLACKJACK')}`,
+        subtitle: `${toSmallCaps('bet')} ${formatMoney(bet)}`,
+        body: [
+          `${toSmallCaps('dealer')} (?): ${renderHand(dealerHand, true)}`,
+          `${toSmallCaps('you')} (${pTotal}): ${renderHand(playerHand)}`,
+        ],
+        footer: `Reply: hit ${SYMBOLS.smallDot} stand ${SYMBOLS.smallDot} double`,
+      })
     );
 
-    const msgId = sent?.messageID || sent?.body?.messageID;
-    if (msgId) {
-      registerReply(msgId, {
+    if (sent?.messageID) {
+      registerReply(sent.messageID, {
         commandName: 'blackjack',
         ownerUid: user.uid,
         deck,
@@ -126,11 +128,9 @@ export default {
     }
   },
   async onReply({ body, session, user, reply, registerReply, removeReply }) {
-    if (String(user.uid) !== String(session.ownerUid)) return;
+    if (String(user.uid) !== String(session.ownerUid)) return false;
     const action = body.trim().toLowerCase();
-    if (!['hit', 'h', 'stand', 's', 'double', 'd'].includes(action)) {
-      return reply('Reply with: hit, stand, or double.');
-    }
+    if (!['hit', 'h', 'stand', 's', 'double', 'd'].includes(action)) return false;
 
     removeReply();
     const { deck, playerHand, dealerHand } = session;
@@ -138,7 +138,8 @@ export default {
 
     if (action === 'double' || action === 'd') {
       if (Math.floor(user.balance || 0) < bet * 2) {
-        return reply(`Not enough balance to double. Wallet has ${formatMoney(user.balance || 0)}.`);
+        await reply(`${SYMBOLS.cross} Not enough balance to double. Wallet has ${formatMoney(user.balance || 0)}.`);
+        return true;
       }
       bet *= 2;
       playerHand.push(deck.pop());
@@ -147,35 +148,35 @@ export default {
       const pVal = handValue(playerHand);
       if (pVal < 21) {
         const sent = await reply(
-          [
-            `BLACKJACK · BET ${formatMoney(bet)}`,
-            `Dealer (?): ${renderHand(dealerHand, true)}`,
-            `You (${pVal}): ${renderHand(playerHand)}`,
-            `Reply: hit · stand`,
-          ].join('\n')
+          buildCard({
+            title: `${SYMBOLS.cards} ${toSansBold('BLACKJACK')}`,
+            subtitle: `${toSmallCaps('bet')} ${formatMoney(bet)}`,
+            body: [
+              `${toSmallCaps('dealer')} (?): ${renderHand(dealerHand, true)}`,
+              `${toSmallCaps('you')} (${pVal}): ${renderHand(playerHand)}`,
+            ],
+            footer: `Reply: hit ${SYMBOLS.smallDot} stand`,
+          })
         );
-        const msgId = sent?.messageID || sent?.body?.messageID;
-        if (msgId) {
-          registerReply(msgId, {
-            ...session,
-            bet,
-          });
+        if (sent?.messageID) {
+          registerReply(sent.messageID, { ...session, bet });
         }
-        return;
+        return true;
       }
     }
 
     const pFinal = handValue(playerHand);
     if (pFinal > 21) {
-      return settleGame({
+      await settleGame({
         user,
         bet,
-        outcome: 'BUST — YOU LOSE',
+        outcome: `${SYMBOLS.cross} BUST`,
         delta: -bet,
         playerHand,
         dealerHand,
         reply,
       });
+      return true;
     }
 
     while (handValue(dealerHand) < 17) {
@@ -186,13 +187,14 @@ export default {
     let outcome = 'PUSH (TIE)';
     let delta = 0;
     if (dFinal > 21 || pFinal > dFinal) {
-      outcome = dFinal > 21 ? 'DEALER BUST — YOU WIN' : 'YOU WIN';
+      outcome = dFinal > 21 ? `${SYMBOLS.check} DEALER BUST` : `${SYMBOLS.check} YOU WIN`;
       delta = bet;
     } else if (pFinal < dFinal) {
-      outcome = 'DEALER WINS';
+      outcome = `${SYMBOLS.cross} DEALER WINS`;
       delta = -bet;
     }
 
-    return settleGame({ user, bet, outcome, delta, playerHand, dealerHand, reply });
+    await settleGame({ user, bet, outcome, delta, playerHand, dealerHand, reply });
+    return true;
   },
 };

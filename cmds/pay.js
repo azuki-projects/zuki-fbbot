@@ -1,6 +1,8 @@
 import { getOrCreateUser, saveUser } from '../utils/db.js';
 import { formatMoney, parseBetAmount } from '../utils/economy.js';
 import { ECONOMY_DEFAULTS } from '../data/config.js';
+import { ARROWS, buildCard, SYMBOLS, treeList } from '../utils/symbols.js';
+import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
 export default {
   meta: {
@@ -21,17 +23,17 @@ export default {
       return reply(`Usage: ${displayPrefix}pay <@mention | uid> <amount>`);
     }
     if (targetId === user.uid) {
-      return reply('You cannot transfer coins to yourself.');
+      return reply(`${SYMBOLS.cross} You cannot transfer coins to yourself.`);
     }
 
     const amountArg = args[args.length - 1];
     const wallet = Math.floor(user.balance || 0);
     const amount = parseBetAmount(amountArg, wallet, Number.MAX_SAFE_INTEGER);
     if (!amount || amount < 10) {
-      return reply(`Enter a valid amount of at least ${formatMoney(10)}.`);
+      return reply(`${SYMBOLS.cross} Enter a valid amount of at least ${formatMoney(10)}.`);
     }
     if (amount > wallet) {
-      return reply(`Insufficient balance. Your wallet has ${formatMoney(wallet)}.`);
+      return reply(`${SYMBOLS.cross} Insufficient balance. Wallet has ${formatMoney(wallet)}.`);
     }
 
     const recipient = await getOrCreateUser(targetId);
@@ -42,15 +44,15 @@ export default {
     await saveUser(targetId, { balance: Math.floor(recipient.balance || 0) + netAmount });
 
     return reply(
-      [
-        `TRANSFER RECEIPT`,
-        `────────────────────`,
-        `To: ${recipient.name} (${targetId})`,
-        `Sent: ${formatMoney(amount)}`,
-        `Fee (2%): ${formatMoney(fee)}`,
-        `Received: ${formatMoney(netAmount)}`,
-        `Your Wallet: ${formatMoney(wallet - amount)}`,
-      ].join('\n')
+      buildCard({
+        title: `${SYMBOLS.check} ${toSansBold('TRANSFER RECEIPT')}`,
+        body: treeList([
+          `${toSmallCaps('to')}: ${recipient.name} (${targetId})`,
+          `${toSmallCaps('sent')}: ${formatMoney(amount)} ${ARROWS.rightThin} ${toSmallCaps('net')} ${toSansBold(formatMoney(netAmount))}`,
+          `${toSmallCaps('fee')} (2%): ${formatMoney(fee)}`,
+          `${toSmallCaps('wallet')}: ${formatMoney(wallet - amount)}`,
+        ]),
+      })
     );
   },
 };

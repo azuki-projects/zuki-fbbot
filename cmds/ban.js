@@ -1,4 +1,31 @@
 import { listThreads, listUsers, setThreadBan, setUserBan } from '../utils/db.js';
+import { buildCard, SYMBOLS } from '../utils/symbols.js';
+import { toSansBold, toSmallCaps } from '../utils/fonts.js';
+
+async function renderBanList() {
+  const [bannedUsers, bannedThreads] = await Promise.all([
+    listUsers({ bannedOnly: true, limit: 25 }),
+    listThreads({ bannedOnly: true, limit: 25 }),
+  ]);
+
+  const body = [`${toSmallCaps('users')} (${bannedUsers.length})`];
+  if (bannedUsers.length === 0) body.push(`  None`);
+  for (const u of bannedUsers) {
+    body.push(`  ${SYMBOLS.dot} ${u.name} (${u.uid}) — ${u.banReason || 'No reason'}`);
+  }
+  body.push('');
+  body.push(`${toSmallCaps('group chats')} (${bannedThreads.length})`);
+  if (bannedThreads.length === 0) body.push(`  None`);
+  for (const t of bannedThreads) {
+    body.push(`  ${SYMBOLS.dot} ${t.name} (${t.threadID}) — ${t.banReason || 'No reason'}`);
+  }
+
+  return buildCard({
+    title: `${SYMBOLS.ban} ${toSansBold('BAN LIST')}`,
+    body,
+    footer: `Reply: unban user <uid> ${SYMBOLS.smallDot} unban group <tid>`,
+  });
+}
 
 export default {
   meta: {
@@ -8,29 +35,18 @@ export default {
     role: 2,
     category: 'Admin',
     cooldown: 2,
-    description: 'Bot Admin tool to ban or unban users and group chats, or inspect the active ban list.',
+    description: 'Bot Admin tool to ban or unban users and group chats, or reply to unban.',
   },
-  async execute({ args, event, user, displayPrefix, reply }) {
+  async execute({ args, event, user, displayPrefix, reply, registerReply }) {
     const action = (args[0] || 'list').toLowerCase();
 
     if (action === 'list') {
-      const [bannedUsers, bannedThreads] = await Promise.all([
-        listUsers({ bannedOnly: true, limit: 25 }),
-        listThreads({ bannedOnly: true, limit: 25 }),
-      ]);
-      const lines = ['BAN LIST', '────────────────────'];
-      lines.push(`Users (${bannedUsers.length}):`);
-      if (bannedUsers.length === 0) lines.push('  None');
-      for (const u of bannedUsers) {
-        lines.push(`  • ${u.name} (${u.uid}) — ${u.banReason || 'No reason'}`);
+      const text = await renderBanList();
+      const sent = await reply(text);
+      if (sent?.messageID) {
+        registerReply(sent.messageID, { commandName: 'ban', ownerUid: user.uid });
       }
-      lines.push('');
-      lines.push(`Group Chats (${bannedThreads.length}):`);
-      if (bannedThreads.length === 0) lines.push('  None');
-      for (const t of bannedThreads) {
-        lines.push(`  • ${t.name} (${t.threadID}) — ${t.banReason || 'No reason'}`);
-      }
-      return reply(lines.join('\n'));
+      return;
     }
 
     if (action === 'unban') {
@@ -40,17 +56,17 @@ export default {
       if (!/^\d{5,25}$/.test(String(targetId || ''))) {
         return reply(`Usage: ${displayPrefix}ban unban <user|group> <id>`);
       }
-      if (targetType === 'group' || targetType === 'gc' || targetType === 'thread') {
+      if (['group', 'gc', 'thread'].includes(targetType)) {
         await setThreadBan(targetId, false);
-        return reply(`Unbanned group chat ${targetId}.`);
+        return reply(`${SYMBOLS.check} Unbanned group chat ${targetId}.`);
       }
       await setUserBan(targetId, false);
-      return reply(`Unbanned user ${targetId}.`);
+      return reply(`${SYMBOLS.check} Unbanned user ${targetId}.`);
     }
 
-    if (action === 'user' || action === 'group' || action === 'gc' || action === 'thread') {
+    if (['user', 'group', 'gc', 'thread'].includes(action)) {
       const mentionId = Object.keys(event.mentions || {})[0];
-      const isGroup = action === 'group' || action === 'gc' || action === 'thread';
+      const isGroup = ['group', 'gc', 'thread'].includes(action);
       const targetId = isGroup ? args[1] || event.threadID : mentionId || args[1];
       if (!/^\d{5,25}$/.test(String(targetId || ''))) {
         return reply(`Usage: ${displayPrefix}ban ${action} <id> [reason]`);
@@ -59,12 +75,32 @@ export default {
       const reason = args.slice(reasonIdx).join(' ').trim() || 'Violated bot rules';
       if (isGroup) {
         await setThreadBan(targetId, true, reason, user.uid);
-        return reply(`Banned group chat ${targetId}.\nReason: ${reason}`);
+        return reply(`${SYMBOLS.ban} Banned group chat ${targetId}.\nReason: ${reason}`);
       }
       await setUserBan(targetId, true, reason, user.uid);
-      return reply(`Banned user ${targetId}.\nReason: ${reason}`);
+      return reply(`${SYMBOLS.ban} Banned user ${targetId}.\nReason: ${reason}`);
     }
 
     return reply(`Usage: ${displayPrefix}ban list | ban user <uid> [reason] | ban group [tid] [reason] | ban unban <user|group> <id>`);
+  },
+  async onReply({ body, session, user, reply, registerReply }) {
+    if (String(user.uid) !== String(session.ownerUid)) return false;
+    const parts = body.trim().split(/\s+/);
+    if ((parts[0] || '').toLowerCase() !== 'unban') return false;
+    const targetType = (parts[1] || 'user').toLowerCase();
+    const targetId = parts[2] || '';
+    if (!/^\d{5,25}$/.test(targetId)) {
+      await reply(`${SYMBOLS.cross} Reply format: unban <user|group> <id>`);
+      return true;
+    }
+    if (['group', 'gc', 'thread'].includes(targetType)) {
+      await setThreadBan(targetId, false);
+    } else {
+      await setUserBan(targetId, false);
+    }
+    const text = await renderBanList();
+    const sent = await reply(`${SYMBOLS.check} Unbanned ${targetType} ${targetId}.\n\n${text}`);
+    if (sent?.messageID) registerReply(sent.messageID, { commandName: 'ban', ownerUid: user.uid });
+    return true;
   },
 };

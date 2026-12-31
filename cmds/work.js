@@ -1,6 +1,8 @@
 import { saveUser } from '../utils/db.js';
 import { addXp, formatDuration, formatMoney, hasActiveBuff, JOBS } from '../utils/economy.js';
 import { ECONOMY_DEFAULTS } from '../data/config.js';
+import { buildCard, SYMBOLS, treeList } from '../utils/symbols.js';
+import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
 export default {
   meta: {
@@ -18,7 +20,7 @@ export default {
 
     if (last && now - last < ECONOMY_DEFAULTS.workCooldownMs) {
       const wait = formatDuration(ECONOMY_DEFAULTS.workCooldownMs - (now - last));
-      return reply(`You are resting after your last shift. Work again in ${wait}.`);
+      return reply(`${SYMBOLS.cooldown} Resting after your last shift. Work again in ${wait}.`);
     }
 
     const job = JOBS[Math.floor(Math.random() * JOBS.length)];
@@ -28,26 +30,30 @@ export default {
     const earned = Math.floor((baseEarned + levelBonus) * (hasClover ? 1.5 : 1));
     const xpGain = Math.floor(Math.random() * 25) + 30;
     const xpUpdate = addXp(user, xpGain);
+    const nextWallet = (user.balance || 0) + earned + xpUpdate.bonus;
 
     await saveUser(user.uid, {
       job: job.title,
-      balance: (user.balance || 0) + earned + xpUpdate.bonus,
+      balance: nextWallet,
       lastWork: new Date(now),
       xp: xpUpdate.xp,
       level: xpUpdate.level,
     });
 
-    const lines = [
-      `SHIFT COMPLETE · ${job.title}`,
-      `────────────────────`,
-      `Earned: ${formatMoney(earned)}${hasClover ? ' (1.5x Clover)' : ''}`,
-      `XP Gained: +${xpGain} XP`,
+    const items = [
+      `${toSmallCaps('earned')}: ${toSansBold(formatMoney(earned))}${hasClover ? ' (1.5x Clover)' : ''}`,
+      `${toSmallCaps('xp gained')}: +${xpGain} XP`,
     ];
     if (xpUpdate.leveledUp) {
-      lines.push(`Level Up! Now Level ${xpUpdate.level} (+${formatMoney(xpUpdate.bonus)} bonus)`);
+      items.push(`${SYMBOLS.star} Level Up! Lv.${xpUpdate.level} (+${formatMoney(xpUpdate.bonus)})`);
     }
-    lines.push(`Wallet: ${formatMoney((user.balance || 0) + earned + xpUpdate.bonus)}`);
+    items.push(`${toSmallCaps('wallet')}: ${formatMoney(nextWallet)}`);
 
-    return reply(lines.join('\n'));
+    return reply(
+      buildCard({
+        title: `${SYMBOLS.bolt} ${toSansBold('SHIFT COMPLETE')} ${SYMBOLS.smallDot} ${job.title}`,
+        body: treeList(items),
+      })
+    );
   },
 };

@@ -1,6 +1,8 @@
 import { saveUser } from '../utils/db.js';
 import { addXp, formatMoney } from '../utils/economy.js';
 import { TRIVIA_QUESTIONS } from '../data/trivia.js';
+import { ARROWS, buildCard, SYMBOLS } from '../utils/symbols.js';
+import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
 export default {
   meta: {
@@ -10,23 +12,21 @@ export default {
     role: 0,
     category: 'Games',
     cooldown: 10,
-    description: 'Answer a randomized trivia question by replying A, B, C, or D to win coins and XP.',
+    description: 'Answer a randomized styled trivia question by replying A, B, C, or D.',
   },
   async execute({ user, reply, registerReply }) {
     const item = TRIVIA_QUESTIONS[Math.floor(Math.random() * TRIVIA_QUESTIONS.length)];
     const sent = await reply(
-      [
-        `TRIVIA · REWARD ${formatMoney(item.reward)}`,
-        `────────────────────`,
-        item.q,
-        ...item.options,
-        `Reply to this message with A, B, C, or D.`,
-      ].join('\n')
+      buildCard({
+        title: `${SYMBOLS.spark} ${toSansBold('TRIVIA')}`,
+        subtitle: `${toSmallCaps('reward')} ${formatMoney(item.reward)} ${SYMBOLS.smallDot} +50 XP`,
+        body: [item.q, '', ...item.options.map((opt) => `${ARROWS.rightThin} ${opt}`)],
+        footer: `Reply: A ${SYMBOLS.smallDot} B ${SYMBOLS.smallDot} C ${SYMBOLS.smallDot} D`,
+      })
     );
 
-    const msgId = sent?.messageID || sent?.body?.messageID;
-    if (msgId) {
-      registerReply(msgId, {
+    if (sent?.messageID) {
+      registerReply(sent.messageID, {
         commandName: 'trivia',
         ownerUid: user.uid,
         answer: item.answer,
@@ -35,10 +35,8 @@ export default {
     }
   },
   async onReply({ body, session, user, reply, removeReply }) {
-    const pick = body.trim().toLowerCase().charAt(0);
-    if (!['a', 'b', 'c', 'd'].includes(pick)) {
-      return reply('Please reply with A, B, C, or D.');
-    }
+    const pick = body.trim().toLowerCase();
+    if (!['a', 'b', 'c', 'd'].includes(pick)) return false;
 
     removeReply();
     if (pick === session.answer) {
@@ -51,11 +49,19 @@ export default {
         xp: xpUpdate.xp,
         level: xpUpdate.level,
       });
-      return reply(
-        `Correct, ${user.name}! You won ${formatMoney(session.reward)} and +50 XP.\nWallet: ${formatMoney(nextBalance)}`
+      await reply(
+        buildCard({
+          title: `${SYMBOLS.check} ${toSansBold('CORRECT!')}`,
+          body: [
+            `${user.name} won ${toSansBold('+' + formatMoney(session.reward))} and +50 XP.`,
+            `${toSmallCaps('wallet')}: ${formatMoney(nextBalance)}`,
+          ],
+        })
       );
+      return true;
     }
 
-    return reply(`Incorrect. The correct answer was ${session.answer.toUpperCase()}.`);
+    await reply(`${SYMBOLS.cross} Incorrect. The correct answer was ${toSansBold(session.answer.toUpperCase())}.`);
+    return true;
   },
 };

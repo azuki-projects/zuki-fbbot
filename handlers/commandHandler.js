@@ -10,7 +10,8 @@ import {
   recordCommandLog,
 } from '../utils/db.js';
 import { checkCooldown, applyCooldown } from '../utils/cooldown.js';
-import { sendReply, getUserName, getThreadInfoSafe, getUserRole, roleLabel } from '../utils/messenger.js';
+import { sendReply, getUserName, getThreadInfoSafe, getUserRole, roleLabel, react } from '../utils/messenger.js';
+import { SYMBOLS } from '../utils/symbols.js';
 import { logger } from '../utils/logger.js';
 
 const commands = new Map();
@@ -138,7 +139,7 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
     lastActive: new Date(),
   });
 
-  // Handle interactive message replies (e.g., blackjack, trivia)
+  // Handle interactive message replies (e.g., leaderboard, help, shop, blackjack, trivia)
   if (event.type === 'message_reply' && event.messageReply?.messageID) {
     const session = replyHandlers.get(event.messageReply.messageID);
     if (session) {
@@ -146,8 +147,13 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
       if (targetCmd?.onReply) {
         const sender = await getOrCreateUser(senderID);
         if (sender.banned && !config.adminUids.includes(senderID)) return;
+        const effectiveReplyPrefix =
+          thread.prefixOverride && thread.prefixOverride.trim()
+            ? thread.prefixOverride.trim()
+            : config.prefix || '';
+        const displayPrefix = config.noPrefix ? '' : effectiveReplyPrefix || config.prefix || '!';
         try {
-          await targetCmd.onReply({
+          const handled = await targetCmd.onReply({
             api,
             event,
             body: rawBody,
@@ -155,15 +161,21 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
             config,
             user: sender,
             thread,
+            displayPrefix,
+            commands: getCommandList(),
+            getCommand,
+            userRole: getUserRole(senderID, config, null),
             reply: (msg) => sendReply(api, msg, threadID, messageID),
             registerReply,
             removeReply: () => removeReply(event.messageReply.messageID),
           });
+          // If the command returned false, treat it as an unrelated reply and keep listening normally
+          if (handled !== false) return;
         } catch (err) {
           logger.error('reply', `${session.commandName}: ${err.message}`);
           await sendReply(api, `Error handling reply: ${err.message}`, threadID, messageID);
+          return;
         }
-        return;
       }
     }
   }
@@ -278,12 +290,8 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
         status: 'cooldown',
         detail: `${cd.remaining}s remaining`,
       });
-      await sendReply(
-        api,
-        `Please wait ${cd.remaining}s before using "${cmd.meta.name}" again.`,
-        threadID,
-        messageID
-      );
+      // React with cooldown emoji silently instead of spamming chat
+      react(api, SYMBOLS.cooldown, messageID);
       return;
     }
     applyCooldown(cmd.meta.name, senderID, cmd.meta.cooldown);

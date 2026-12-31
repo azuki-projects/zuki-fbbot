@@ -1,5 +1,7 @@
 import { getDatabaseStatus, getStats } from '../utils/db.js';
 import { formatDuration } from '../utils/economy.js';
+import { buildCard, SYMBOLS, treeList } from '../utils/symbols.js';
+import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
 export default {
   meta: {
@@ -17,19 +19,20 @@ export default {
     const uptime = formatDuration(process.uptime() * 1000);
     const latency = Date.now() - startedAt;
 
-    const lines = [
-      `BOT STATUS · ${config.botName || 'Mint Bot'}`,
-      `────────────────────`,
-      `Bot UID: ${botUid || 'Unknown'}`,
-      `Mode: ${config.noPrefix ? 'No-Prefix' : `Prefix "${config.prefix || '!'}"`}`,
-      `Commands Loaded: ${commands.length}`,
-      `Tracked Users: ${stats.totalUsers} (${stats.bannedUsers} banned)`,
-      `Tracked Groups: ${stats.totalThreads} (${stats.bannedThreads} banned)`,
-      `Commands Logged: ${stats.totalCommands}`,
-      `Database: ${db.connected ? 'MongoDB Connected' : 'Temporary Memory'}`,
-      `Uptime: ${uptime} · Ping: ${latency}ms`,
-    ];
-
-    return reply(lines.join('\n'));
+    return reply(
+      buildCard({
+        title: `${SYMBOLS.info} ${toSansBold(config.botName || 'Mint Bot')}`,
+        subtitle: `UID ${botUid || 'Unknown'}`,
+        body: treeList([
+          `${toSmallCaps('mode')}: ${config.noPrefix ? 'No-Prefix' : `Prefix "${config.prefix || '!'}"`}`,
+          `${toSmallCaps('commands')}: ${commands.length} loaded`,
+          `${toSmallCaps('users')}: ${stats.totalUsers} (${stats.bannedUsers} banned)`,
+          `${toSmallCaps('groups')}: ${stats.totalThreads} (${stats.bannedThreads} banned)`,
+          `${toSmallCaps('logged')}: ${stats.totalCommands} runs`,
+          `${toSmallCaps('database')}: ${db.connected ? `${SYMBOLS.check} MongoDB` : `${SYMBOLS.warn} Memory`}`,
+          `${toSmallCaps('uptime')}: ${uptime} ${SYMBOLS.smallDot} ${latency}ms`,
+        ]),
+      })
+    );
   },
 };

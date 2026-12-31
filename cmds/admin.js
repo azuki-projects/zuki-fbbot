@@ -1,6 +1,8 @@
 import { getOrCreateUser, saveConfig, saveUser } from '../utils/db.js';
 import { formatMoney } from '../utils/economy.js';
 import { isValidUid } from '../utils/validator.js';
+import { buildCard, SYMBOLS, treeList } from '../utils/symbols.js';
+import { toSansBold } from '../utils/fonts.js';
 
 export default {
   meta: {
@@ -17,37 +19,37 @@ export default {
     const rest = args.slice(1).join(' ').trim();
 
     if (sub === 'prefix') {
-      if (!rest) return reply(`Current prefix: "${config.prefix}"\nUsage: ${displayPrefix}admin prefix <symbol>`);
+      if (!rest) return reply(`Current prefix: "${config.prefix}"`);
       await saveConfig({ prefix: rest.slice(0, 6), noPrefix: false });
-      return reply(`Prefix updated to "${rest.slice(0, 6)}" (saved to database).`);
+      return reply(`${SYMBOLS.check} Prefix updated to "${rest.slice(0, 6)}".`);
     }
 
     if (sub === 'noprefix') {
       const toggle = rest.toLowerCase();
       const next = toggle === 'on' || toggle === 'true' ? true : toggle === 'off' || toggle === 'false' ? false : !config.noPrefix;
       await saveConfig({ noPrefix: next });
-      return reply(`No-prefix mode is now ${next ? 'ENABLED' : 'DISABLED'}.`);
+      return reply(`${SYMBOLS.check} No-prefix mode is now ${next ? 'ENABLED' : 'DISABLED'}.`);
     }
 
     if (sub === 'nick' || sub === 'nickname') {
       if (!rest) return reply(`Current auto-nickname: "${config.botNickname}"`);
       await saveConfig({ botNickname: rest.slice(0, 64) });
-      return reply(`Auto-nickname on group join updated to "${rest.slice(0, 64)}".`);
+      return reply(`${SYMBOLS.check} Auto-nickname updated to "${rest.slice(0, 64)}".`);
     }
 
     if (sub === 'addadmin') {
       const uid = Object.keys(event.mentions || {})[0] || args[1];
-      if (!isValidUid(uid)) return reply(`Provide a valid numeric Facebook UID.`);
+      if (!isValidUid(uid)) return reply(`${SYMBOLS.cross} Provide a valid numeric Facebook UID.`);
       const admins = [...new Set([...(config.adminUids || []), uid])];
       await saveConfig({ adminUids: admins });
-      return reply(`Added ${uid} as Bot Admin. Total admins: ${admins.length}.`);
+      return reply(`${SYMBOLS.check} Added ${uid} as Bot Admin (${admins.length} total).`);
     }
 
     if (sub === 'rmadmin' || sub === 'removeadmin') {
       const uid = Object.keys(event.mentions || {})[0] || args[1];
       const admins = (config.adminUids || []).filter((id) => id !== uid);
       await saveConfig({ adminUids: admins });
-      return reply(`Removed ${uid} from Bot Admins. Total admins: ${admins.length}.`);
+      return reply(`${SYMBOLS.check} Removed ${uid} from Bot Admins (${admins.length} total).`);
     }
 
     if (sub === 'give' || sub === 'take') {
@@ -60,21 +62,22 @@ export default {
       const target = await getOrCreateUser(uid);
       const next = sub === 'give' ? Math.floor(target.balance || 0) + amt : Math.max(0, Math.floor(target.balance || 0) - amt);
       await saveUser(uid, { balance: next });
-      return reply(`${sub === 'give' ? 'Added' : 'Removed'} ${formatMoney(amt)} for ${target.name}.\nNew wallet: ${formatMoney(next)}`);
+      return reply(`${SYMBOLS.check} ${sub === 'give' ? 'Added' : 'Removed'} ${formatMoney(amt)} for ${target.name}.\nWallet: ${formatMoney(next)}`);
     }
 
     return reply(
-      [
-        `ADMIN CONTROLS`,
-        `────────────────────`,
-        `${displayPrefix}admin prefix <symbol>`,
-        `${displayPrefix}admin noprefix <on|off>`,
-        `${displayPrefix}admin nick <nickname>`,
-        `${displayPrefix}admin addadmin <uid>`,
-        `${displayPrefix}admin rmadmin <uid>`,
-        `${displayPrefix}admin give <uid> <amount>`,
-        `${displayPrefix}admin take <uid> <amount>`,
-      ].join('\n')
+      buildCard({
+        title: `${SYMBOLS.gear} ${toSansBold('ADMIN CONTROLS')}`,
+        body: treeList([
+          `${displayPrefix}admin prefix <symbol>`,
+          `${displayPrefix}admin noprefix <on|off>`,
+          `${displayPrefix}admin nick <nickname>`,
+          `${displayPrefix}admin addadmin <uid>`,
+          `${displayPrefix}admin rmadmin <uid>`,
+          `${displayPrefix}admin give <uid> <amount>`,
+          `${displayPrefix}admin take <uid> <amount>`,
+        ]),
+      })
     );
   },
 };
