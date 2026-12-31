@@ -98,7 +98,8 @@ export async function getThreadInfoSafe(api, threadID) {
   if (!api || !threadID) return null;
   try {
     return await api.getThreadInfo(String(threadID));
-  } catch {
+  } catch (err) {
+    logger.warn('messenger', `getThreadInfo failed for ${threadID}: ${err?.message || err}`);
     return null;
   }
 }
