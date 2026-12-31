@@ -1,0 +1,19 @@
+{
+  "name": "react-example",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node scripts/check.js",
+    "clean": "rm -rf dist",
+    "lint": "node scripts/check.js"
+  },
+  "dependencies": {
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "mongoose": "^9.14.2",
+    "ws3-fca": "^3.5.2"
+  }
+}

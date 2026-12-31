@@ -1,0 +1,653 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Messenger Bot Console</title>
+    <meta
+      name="description"
+      content="Pure Node.js and HTML management console for a ws3-fca Facebook Messenger economy bot with MongoDB persistence."
+    />
+    <meta property="og:title" content="Messenger Bot Console" />
+    <meta
+      property="og:description"
+      content="Manage AppState, prefix settings, auto-nickname greetings, economy commands, and ban lists."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <!-- Auth Gate -->
+    <div id="auth-screen" class="auth-screen hidden">
+      <div class="auth-card">
+        <div class="auth-brand">Messenger Bot Console</div>
+        <h1 id="auth-title" class="auth-title">Sign in</h1>
+        <p id="auth-subtitle" class="auth-subtitle">
+          Enter your admin passcode to manage your bot session, AppState, and ban list.
+        </p>
+
+        <form id="auth-form" class="form-stack">
+          <div class="field">
+            <label for="auth-passcode">Admin passcode</label>
+            <input
+              id="auth-passcode"
+              type="password"
+              autocomplete="current-password"
+              placeholder="Enter admin passcode"
+              required
+            />
+          </div>
+          <p id="auth-error" class="inline-error hidden" role="alert"></p>
+          <button id="auth-submit" type="submit" class="btn btn-primary btn-full">
+            Sign in
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Main Dashboard Shell -->
+    <div id="app-shell" class="app-shell hidden">
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <span class="brand-name">Messenger Bot</span>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Main navigation">
+          <button type="button" class="nav-item active" data-view="overview">Overview</button>
+          <button type="button" class="nav-item" data-view="setup">Bot Setup</button>
+          <button type="button" class="nav-item" data-view="commands">Commands</button>
+          <button type="button" class="nav-item" data-view="bans">Ban List</button>
+          <button type="button" class="nav-item" data-view="economy">Economy &amp; Groups</button>
+          <button type="button" class="nav-item" data-view="console">Live Console</button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="sidebar-meta">
+            <span id="sidebar-db-label">Database: Checking</span>
+          </div>
+          <button type="button" id="logout-btn" class="text-link-btn">Sign out</button>
+        </div>
+      </aside>
+
+      <div class="main-area">
+        <header class="topbar">
+          <div class="topbar-breadcrumb">
+            <span class="crumb-root">Console</span>
+            <span class="crumb-sep" aria-hidden="true">/</span>
+            <span id="topbar-title" class="crumb-current">Overview</span>
+          </div>
+
+          <div class="topbar-actions">
+            <span id="topbar-status" class="status-text">Stopped</span>
+            <button type="button" id="header-restart-btn" class="btn btn-secondary">Restart</button>
+            <button type="button" id="header-toggle-btn" class="btn btn-primary">Start Bot</button>
+          </div>
+        </header>
+
+        <main class="content">
+          <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+          <!-- Overview View -->
+          <section id="view-overview" class="view active">
+            <div class="section-head">
+              <div>
+                <h1 class="page-title">Bot overview</h1>
+                <p class="page-subtitle">
+                  Control your ws3-fca Messenger session, inspect MongoDB persistence, and track recent command activity.
+                </p>
+              </div>
+              <div class="inline-actions">
+                <button type="button" id="ov-refresh-btn" class="btn btn-secondary">Refresh</button>
+              </div>
+            </div>
+
+            <div id="db-notice" class="notice notice-warn hidden"></div>
+            <div id="bot-error-notice" class="notice notice-error hidden"></div>
+
+            <div class="metric-grid">
+              <div class="metric-cell">
+                <div class="metric-label">Bot status</div>
+                <div id="stat-bot-status" class="metric-value">Stopped</div>
+                <div id="stat-bot-sub" class="metric-meta">Uptime: 0s</div>
+              </div>
+              <div class="metric-cell">
+                <div class="metric-label">Active mode</div>
+                <div id="stat-prefix-mode" class="metric-value mono">!</div>
+                <div id="stat-cmd-count" class="metric-meta">0 commands loaded</div>
+              </div>
+              <div class="metric-cell">
+                <div class="metric-label">Tracked users</div>
+                <div id="stat-users" class="metric-value tabular">0</div>
+                <div id="stat-banned-users" class="metric-meta">0 banned</div>
+              </div>
+              <div class="metric-cell">
+                <div class="metric-label">Group chats</div>
+                <div id="stat-threads" class="metric-value tabular">0</div>
+                <div id="stat-banned-threads" class="metric-meta">0 banned</div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">Session snapshot</h2>
+                <div class="inline-actions">
+                  <button type="button" class="btn btn-secondary" data-jump="setup">Edit setup</button>
+                  <button type="button" class="btn btn-danger" id="ov-stop-btn">Stop Bot</button>
+                </div>
+              </div>
+              <div class="kv-grid">
+                <div class="kv-item">
+                  <span class="kv-label">Bot UID</span>
+                  <span id="snap-uid" class="kv-value mono">Not signed in</span>
+                </div>
+                <div class="kv-item">
+                  <span class="kv-label">AppState</span>
+                  <span id="snap-appstate" class="kv-value">Not configured</span>
+                </div>
+                <div class="kv-item">
+                  <span class="kv-label">Auto-nickname</span>
+                  <span id="snap-nick" class="kv-value">[ ! ] Mint Bot</span>
+                </div>
+                <div class="kv-item">
+                  <span class="kv-label">Admin UIDs</span>
+                  <span id="snap-admins" class="kv-value tabular">0 configured</span>
+                </div>
+                <div class="kv-item">
+                  <span class="kv-label">Messages seen</span>
+                  <span id="snap-messages" class="kv-value tabular">0</span>
+                </div>
+                <div class="kv-item">
+                  <span class="kv-label">Commands run</span>
+                  <span id="snap-commands-run" class="kv-value tabular">0</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">Recent commands</h2>
+                <button type="button" class="btn btn-secondary" data-jump="console">Open console</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Command</th>
+                      <th>User</th>
+                      <th>Thread</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="recent-commands-body">
+                    <tr><td colspan="5" class="empty-cell">No commands executed yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Bot Setup View -->
+          <section id="view-setup" class="view">
+            <div class="section-head">
+              <div>
+                <h1 class="page-title">Bot setup</h1>
+                <p class="page-subtitle">
+                  Paste your Facebook AppState cookies, configure prefix or no-prefix mode, assign Admin UIDs, and customize group greetings.
+                </p>
+              </div>
+            </div>
+
+            <form id="config-form" class="setup-grid">
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">Facebook AppState</h2>
+                  <button type="button" id="clear-appstate-btn" class="btn btn-danger-outline">Clear AppState</button>
+                </div>
+                <p id="appstate-current-summary" class="field-hint">
+                  No AppState saved yet. Export cookies as JSON using CookieEditor or C3C FbState.
+                </p>
+                <div class="field">
+                  <label for="cfg-appstate">AppState JSON (leave blank to keep existing)</label>
+                  <textarea
+                    id="cfg-appstate"
+                    class="mono textarea-lg"
+                    placeholder='[{"key":"c_user","value":"..."},{"key":"xs","value":"..."}]'
+                  ></textarea>
+                </div>
+                <div class="field-row">
+                  <label class="file-btn">
+                    Upload appstate.json
+                    <input id="cfg-appstate-file" type="file" accept=".json,application/json" hidden />
+                  </label>
+                  <span id="appstate-file-note" class="field-hint">Values are stored server-side and never echoed back to the browser.</span>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">Prefix &amp; permissions</h2>
+                </div>
+                <div class="two-col">
+                  <div class="field">
+                    <label for="cfg-bot-name">Bot display name</label>
+                    <input id="cfg-bot-name" type="text" maxlength="40" placeholder="Mint Bot" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-prefix">Command prefix</label>
+                    <input id="cfg-prefix" type="text" maxlength="6" class="mono" placeholder="!" />
+                  </div>
+                </div>
+
+                <div class="check-row">
+                  <input id="cfg-noprefix" type="checkbox" />
+                  <label for="cfg-noprefix">Enable no-prefix mode (users can run commands without typing a prefix)</label>
+                </div>
+
+                <div class="field">
+                  <label for="cfg-admin-uids">Admin UIDs (comma or newline separated)</label>
+                  <textarea
+                    id="cfg-admin-uids"
+                    class="mono textarea-sm"
+                    placeholder="100001234567890"
+                  ></textarea>
+                  <span class="field-hint">Bot Admins bypass cooldowns, can run Role 2 commands, and are exempt from bans.</span>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">Group join automation</h2>
+                </div>
+                <div class="field">
+                  <label for="cfg-nickname">Auto-nickname when added to a GC</label>
+                  <input
+                    id="cfg-nickname"
+                    type="text"
+                    maxlength="64"
+                    placeholder="[ {prefix} ] {botName}"
+                  />
+                  <span class="field-hint">Supports placeholders: {prefix} and {botName}.</span>
+                </div>
+
+                <div class="field">
+                  <label for="cfg-welcome">Thank you message on GC add</label>
+                  <textarea
+                    id="cfg-welcome"
+                    class="textarea-sm"
+                    maxlength="500"
+                    placeholder="Thank you for adding me to this group chat! Type {prefix}help to see commands."
+                  ></textarea>
+                  <span class="field-hint">Supports placeholders: {prefix}, {group}, {botName}, {nickname}.</span>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">ws3-fca login options</h2>
+                  <span class="panel-meta">Toggle each option true or false</span>
+                </div>
+                <div class="option-grid">
+                  <label class="option-row" for="cfg-online">
+                    <span class="option-info">
+                      <span class="option-name mono">online</span>
+                      <span class="option-desc">Show the bot account as active on Messenger</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-online">true</span>
+                      <input id="cfg-online" type="checkbox" data-option-key="online" />
+                    </span>
+                  </label>
+
+                  <label class="option-row" for="cfg-forcelogin">
+                    <span class="option-info">
+                      <span class="option-name mono">forceLogin</span>
+                      <span class="option-desc">Force login approval if Facebook asks to verify</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-forcelogin">true</span>
+                      <input id="cfg-forcelogin" type="checkbox" data-option-key="forceLogin" />
+                    </span>
+                  </label>
+
+                  <label class="option-row" for="cfg-updatepresence">
+                    <span class="option-info">
+                      <span class="option-name mono">updatePresence</span>
+                      <span class="option-desc">Send online presence heartbeats over MQTT</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-updatepresence">true</span>
+                      <input id="cfg-updatepresence" type="checkbox" data-option-key="updatePresence" />
+                    </span>
+                  </label>
+
+                  <label class="option-row" for="cfg-listenevents">
+                    <span class="option-info">
+                      <span class="option-name mono">listenEvents</span>
+                      <span class="option-desc">Receive group join, leave, and rename events</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-listenevents">true</span>
+                      <input id="cfg-listenevents" type="checkbox" data-option-key="listenEvents" />
+                    </span>
+                  </label>
+
+                  <label class="option-row" for="cfg-selflisten">
+                    <span class="option-info">
+                      <span class="option-name mono">selfListen</span>
+                      <span class="option-desc">Process commands sent by the bot's own account</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-selflisten">false</span>
+                      <input id="cfg-selflisten" type="checkbox" data-option-key="selfListen" />
+                    </span>
+                  </label>
+
+                  <label class="option-row" for="cfg-selflistenevent">
+                    <span class="option-info">
+                      <span class="option-name mono">selfListenEvent</span>
+                      <span class="option-desc">Emit group events triggered by the bot itself</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-selflistenevent">false</span>
+                      <input id="cfg-selflistenevent" type="checkbox" data-option-key="selfListenEvent" />
+                    </span>
+                  </label>
+
+                  <label class="option-row" for="cfg-markdelivery">
+                    <span class="option-info">
+                      <span class="option-name mono">autoMarkDelivery</span>
+                      <span class="option-desc">Automatically mark incoming messages delivered</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-markdelivery">true</span>
+                      <input id="cfg-markdelivery" type="checkbox" data-option-key="autoMarkDelivery" />
+                    </span>
+                  </label>
+
+                  <label class="option-row" for="cfg-markread">
+                    <span class="option-info">
+                      <span class="option-name mono">autoMarkRead</span>
+                      <span class="option-desc">Automatically mark incoming messages as seen</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-markread">true</span>
+                      <input id="cfg-markread" type="checkbox" data-option-key="autoMarkRead" />
+                    </span>
+                  </label>
+
+                  <label class="option-row" for="cfg-listentyping">
+                    <span class="option-info">
+                      <span class="option-name mono">listenTyping</span>
+                      <span class="option-desc">Emit typing indicator events from chats</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-listentyping">false</span>
+                      <input id="cfg-listentyping" type="checkbox" data-option-key="listenTyping" />
+                    </span>
+                  </label>
+
+                  <label class="option-row" for="cfg-autoreconnect">
+                    <span class="option-info">
+                      <span class="option-name mono">autoReconnect</span>
+                      <span class="option-desc">Automatically reconnect when MQTT disconnects</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-autoreconnect">true</span>
+                      <input id="cfg-autoreconnect" type="checkbox" data-option-key="autoReconnect" />
+                    </span>
+                  </label>
+
+                  <label class="option-row" for="cfg-emitready">
+                    <span class="option-info">
+                      <span class="option-name mono">emitReady</span>
+                      <span class="option-desc">Emit a ready event once MQTT connects</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-emitready">false</span>
+                      <input id="cfg-emitready" type="checkbox" data-option-key="emitReady" />
+                    </span>
+                  </label>
+
+                  <label class="option-row" for="cfg-randomua">
+                    <span class="option-info">
+                      <span class="option-name mono">randomUserAgent</span>
+                      <span class="option-desc">Rotate browser User-Agent string on login</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-randomua">false</span>
+                      <input id="cfg-randomua" type="checkbox" data-option-key="randomUserAgent" />
+                    </span>
+                  </label>
+
+                  <label class="option-row" for="cfg-autostart">
+                    <span class="option-info">
+                      <span class="option-name mono">autoStart</span>
+                      <span class="option-desc">Auto-start bot automatically on server boot</span>
+                    </span>
+                    <span class="option-control">
+                      <span class="bool-label" data-bool-for="cfg-autostart">true</span>
+                      <input id="cfg-autostart" type="checkbox" data-option-key="autoStart" />
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="form-footer">
+                <button type="submit" id="save-config-btn" class="btn btn-primary">Save configuration</button>
+                <button type="button" id="save-restart-btn" class="btn btn-secondary">Save &amp; Restart Bot</button>
+              </div>
+            </form>
+          </section>
+
+          <!-- Commands View -->
+          <section id="view-commands" class="view">
+            <div class="section-head">
+              <div>
+                <h1 class="page-title">Commands library</h1>
+                <p class="page-subtitle">
+                  Separated modules loaded directly from the /cmds directory with full metadata.
+                </p>
+              </div>
+              <button type="button" id="reload-cmds-btn" class="btn btn-secondary">Reload commands</button>
+            </div>
+
+            <div class="toolbar">
+              <div id="cmd-filter-bar" class="segmented" role="tablist" aria-label="Filter by category"></div>
+              <input id="cmd-search" type="search" class="search-input" placeholder="Search commands, usage, or description..." />
+            </div>
+
+            <div class="panel">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Category</th>
+                      <th>Usage</th>
+                      <th>Role</th>
+                      <th class="num">Cooldown</th>
+                      <th>Description</th>
+                      <th>File</th>
+                    </tr>
+                  </thead>
+                  <tbody id="commands-table-body">
+                    <tr><td colspan="7" class="empty-cell">Loading commands...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Ban List View -->
+          <section id="view-bans" class="view">
+            <div class="section-head">
+              <div>
+                <h1 class="page-title">Ban list</h1>
+                <p class="page-subtitle">
+                  Block abusive Facebook users or entire group chats from triggering bot commands. Changes persist in MongoDB.
+                </p>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">Add ban entry</h2>
+              </div>
+              <form id="ban-form" class="ban-form-row">
+                <select id="ban-type" aria-label="Ban target type">
+                  <option value="user">User UID</option>
+                  <option value="group">Group Thread ID</option>
+                </select>
+                <input id="ban-target" type="text" class="mono" placeholder="Numeric UID or Thread ID" required />
+                <input id="ban-reason" type="text" placeholder="Reason (optional)" maxlength="240" />
+                <button type="submit" class="btn btn-danger">Ban target</button>
+              </form>
+            </div>
+
+            <div class="two-col-panels">
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">Banned users</h2>
+                  <span id="ban-user-count" class="panel-meta tabular">0</span>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>User</th>
+                        <th>Reason</th>
+                        <th class="num">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody id="banned-users-body">
+                      <tr><td colspan="3" class="empty-cell">No banned users.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">Banned group chats</h2>
+                  <span id="ban-thread-count" class="panel-meta tabular">0</span>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Group</th>
+                        <th>Reason</th>
+                        <th class="num">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody id="banned-threads-body">
+                      <tr><td colspan="3" class="empty-cell">No banned group chats.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Economy & Groups View -->
+          <section id="view-economy" class="view">
+            <div class="section-head">
+              <div>
+                <h1 class="page-title">Economy &amp; groups</h1>
+                <p class="page-subtitle">
+                  Inspect top player balances, adjust wallets, and configure per-group prefix overrides.
+                </p>
+              </div>
+              <button type="button" id="eco-refresh-btn" class="btn btn-secondary">Refresh</button>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">Player leaderboard</h2>
+                <select id="eco-sort" aria-label="Sort players by">
+                  <option value="wealth">Net worth</option>
+                  <option value="level">Level</option>
+                  <option value="wins">Game wins</option>
+                  <option value="commands">Commands used</option>
+                </select>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Player</th>
+                      <th class="num">Level</th>
+                      <th class="num">Wallet</th>
+                      <th class="num">Bank</th>
+                      <th class="num">W / L</th>
+                      <th class="num">Adjust wallet</th>
+                    </tr>
+                  </thead>
+                  <tbody id="users-table-body">
+                    <tr><td colspan="6" class="empty-cell">No players tracked yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">Tracked group chats</h2>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Group name</th>
+                      <th>Thread ID</th>
+                      <th class="num">Messages</th>
+                      <th>Auto-nick</th>
+                      <th>Welcome</th>
+                      <th>Prefix override</th>
+                    </tr>
+                  </thead>
+                  <tbody id="threads-table-body">
+                    <tr><td colspan="6" class="empty-cell">No group chats tracked yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Live Console View -->
+          <section id="view-console" class="view">
+            <div class="section-head">
+              <div>
+                <h1 class="page-title">Live console</h1>
+                <p class="page-subtitle">
+                  Real-time server, database, MQTT, and command execution log stream.
+                </p>
+              </div>
+              <div class="inline-actions">
+                <select id="log-filter" aria-label="Filter log level">
+                  <option value="all">All levels</option>
+                  <option value="info">Info</option>
+                  <option value="success">Success</option>
+                  <option value="warn">Warnings</option>
+                  <option value="error">Errors</option>
+                </select>
+                <button type="button" id="clear-logs-btn" class="btn btn-secondary">Clear logs</button>
+              </div>
+            </div>
+
+            <div id="log-stream" class="console-box" aria-live="polite"></div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

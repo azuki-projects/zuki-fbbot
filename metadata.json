@@ -1,0 +1,6 @@
+{
+  "name": "Messenger Bot Console",
+  "description": "Pure Node.js and HTML Facebook Messenger economy bot powered by ws3-fca and MongoDB.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

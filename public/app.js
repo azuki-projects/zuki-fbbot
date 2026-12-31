@@ -1,0 +1,791 @@
+'use strict';
+
+(function () {
+  let authToken = '';
+  let currentView = 'overview';
+  let botStatus = 'stopped';
+  let allCommands = [];
+  let activeCategory = 'All';
+  let allLogs = [];
+  let sseSource = null;
+  let pollTimer = null;
+  let toastTimer = null;
+
+  const VIEW_TITLES = {
+    overview: 'Overview',
+    setup: 'Bot Setup',
+    commands: 'Commands',
+    bans: 'Ban List',
+    economy: 'Economy & Groups',
+    console: 'Live Console',
+  };
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function showToast(message, type = 'info') {
+    const toast = $('toast');
+    toast.textContent = String(message || '');
+    toast.className = `toast ${type}`;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast.classList.add('hidden');
+    }, 3600);
+  }
+
+  function formatUptime(ms) {
+    const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return `${h}h ${m}m ${s}s`;
+    if (m > 0) return `${m}m ${s}s`;
+    return `${s}s`;
+  }
+
+  function formatTime(iso) {
+    if (!iso) return '--:--:--';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '--:--:--';
+    return d.toLocaleTimeString([], { hour12: false });
+  }
+
+  function formatMoney(n) {
+    return `₱${Math.floor(Number(n) || 0).toLocaleString('en-US')}`;
+  }
+
+  function roleLabel(role) {
+    if (Number(role) === 2) return 'Bot Admin';
+    if (Number(role) === 1) return 'Group Admin';
+    return 'User';
+  }
+
+  async function api(path, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    if (options.body && typeof options.body !== 'string') {
+      headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(options.body);
+    }
+
+    const res = await fetch(path, { ...options, headers });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && path !== '/api/auth/login') {
+      authToken = '';
+      stopStreams();
+      await initAuth();
+      throw new Error(data.error || 'Session expired.');
+    }
+    if (!res.ok) {
+      throw new Error(data.error || data.message || `Request failed (${res.status})`);
+    }
+    return data;
+  }
+
+  function switchView(view) {
+    if (!VIEW_TITLES[view]) return;
+    currentView = view;
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.view === view);
+    });
+    document.querySelectorAll('.view').forEach((sec) => {
+      sec.classList.toggle('active', sec.id === `view-${view}`);
+    });
+    $('topbar-title').textContent = VIEW_TITLES[view];
+
+    if (view === 'overview') loadOverview();
+    if (view === 'setup') loadConfig();
+    if (view === 'commands') loadCommands();
+    if (view === 'bans') loadBans();
+    if (view === 'economy') loadEconomy();
+    if (view === 'console') loadLogs();
+  }
+
+  function renderAuthScreen() {
+    $('app-shell').classList.add('hidden');
+    $('auth-screen').classList.remove('hidden');
+    $('auth-error').classList.add('hidden');
+    $('auth-passcode').value = '';
+  }
+
+  async function initAuth() {
+    try {
+      const state = await fetch('/api/auth/state', {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+      }).then((r) => r.json());
+
+      if (state.authenticated) {
+        enterApp();
+      } else {
+        renderAuthScreen();
+      }
+    } catch {
+      renderAuthScreen();
+    }
+  }
+
+  function enterApp() {
+    $('auth-screen').classList.add('hidden');
+    $('app-shell').classList.remove('hidden');
+    switchView(currentView);
+    startStreams();
+  }
+
+  function stopStreams() {
+    if (sseSource) {
+      sseSource.close();
+      sseSource = null;
+    }
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  async function connectLogStream() {
+    if (sseSource) {
+      sseSource.close();
+      sseSource = null;
+    }
+    try {
+      const { ticket } = await api('/api/auth/sse-ticket', { method: 'POST' });
+      sseSource = new EventSource(`/api/logs/stream?ticket=${encodeURIComponent(ticket)}`);
+      sseSource.addEventListener('log', (event) => {
+        try {
+          const entry = JSON.parse(event.data);
+          allLogs.push(entry);
+          if (allLogs.length > 250) allLogs.shift();
+          renderLogs();
+        } catch {
+          // Ignore malformed event
+        }
+      });
+      sseSource.addEventListener('clear', () => {
+        allLogs = [];
+        renderLogs();
+      });
+      sseSource.onerror = () => {
+        // Reconnect gently later if still authenticated
+        if (sseSource) {
+          sseSource.close();
+          sseSource = null;
+        }
+      };
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  function startStreams() {
+    stopStreams();
+    loadLogs();
+    connectLogStream();
+    pollTimer = setInterval(() => {
+      if (currentView === 'overview') loadOverview();
+      if (!sseSource && currentView === 'console') loadLogs();
+    }, 4000);
+  }
+
+  function updateStatusControls(status) {
+    botStatus = status || 'stopped';
+    const labelMap = {
+      running: 'Running',
+      starting: 'Starting',
+      stopped: 'Stopped',
+      error: 'Error',
+    };
+    const topStatus = $('topbar-status');
+    topStatus.textContent = labelMap[botStatus] || 'Stopped';
+    topStatus.className = `status-text ${botStatus}`;
+
+    const toggleBtn = $('header-toggle-btn');
+    if (botStatus === 'running' || botStatus === 'starting') {
+      toggleBtn.textContent = 'Stop Bot';
+      toggleBtn.className = 'btn btn-danger';
+    } else {
+      toggleBtn.textContent = 'Start Bot';
+      toggleBtn.className = 'btn btn-primary';
+    }
+
+    const stopBtn = $('ov-stop-btn');
+    if (stopBtn) stopBtn.disabled = botStatus === 'stopped';
+  }
+
+  async function loadOverview() {
+    try {
+      const data = await api('/api/overview');
+      const { bot, database, config, stats, recentCommands } = data;
+      updateStatusControls(bot.status);
+
+      $('sidebar-db-label').textContent = database.connected ? 'Database: MongoDB' : 'Database: Memory mode';
+
+      const dbNotice = $('db-notice');
+      if (!database.connected) {
+        dbNotice.textContent = database.hasUri
+          ? `MongoDB could not be reached (${database.error}). Using temporary memory storage until connection succeeds.`
+          : 'Set the DBURI environment variable with your MongoDB URI to persist AppState, economy balances, groups, and bans across restarts.';
+        dbNotice.classList.remove('hidden');
+      } else {
+        dbNotice.classList.add('hidden');
+      }
+
+      const errNotice = $('bot-error-notice');
+      if (bot.lastError) {
+        errNotice.textContent = `Last bot error: ${bot.lastError}`;
+        errNotice.classList.remove('hidden');
+      } else {
+        errNotice.classList.add('hidden');
+      }
+
+      $('stat-bot-status').textContent = bot.status.charAt(0).toUpperCase() + bot.status.slice(1);
+      $('stat-bot-sub').textContent = `Uptime: ${formatUptime(bot.uptimeMs)}`;
+      $('stat-prefix-mode').textContent = config.noPrefix ? 'No-Prefix' : config.prefix || '!';
+      $('stat-cmd-count').textContent = `${bot.commandsLoaded} commands loaded`;
+      $('stat-users').textContent = String(stats.totalUsers || 0);
+      $('stat-banned-users').textContent = `${stats.bannedUsers || 0} banned`;
+      $('stat-threads').textContent = String(stats.totalThreads || 0);
+      $('stat-banned-threads').textContent = `${stats.bannedThreads || 0} banned`;
+
+      $('snap-uid').textContent = bot.botUid || config.botUid || 'Not signed in';
+      $('snap-appstate').textContent = config.appStateSummary?.hasAppState
+        ? `${config.appStateSummary.appStateCount} cookies saved`
+        : 'Not configured';
+      $('snap-nick').textContent = config.botNickname || 'Default';
+      $('snap-admins').textContent = `${(config.adminUids || []).length} configured`;
+      $('snap-messages').textContent = String(bot.messagesReceived || 0);
+      $('snap-commands-run').textContent = String(stats.totalCommands || 0);
+
+      const tbody = $('recent-commands-body');
+      tbody.textContent = '';
+      if (!recentCommands || recentCommands.length === 0) {
+        const tr = el('tr');
+        const td = el('td', 'empty-cell', 'No commands executed yet.');
+        td.colSpan = 5;
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      } else {
+        for (const row of recentCommands) {
+          const tr = el('tr');
+          tr.appendChild(el('td', 'mono tabular', formatTime(row.createdAt)));
+          tr.appendChild(el('td', 'mono cell-primary', row.command));
+          tr.appendChild(el('td', '', row.senderName || row.senderID));
+          tr.appendChild(el('td', 'mono', row.threadID));
+          const statusClass = row.status === 'ok' ? 'text-ok' : row.status === 'error' ? 'text-err' : 'text-warn';
+          tr.appendChild(el('td', statusClass, row.status));
+          tbody.appendChild(tr);
+        }
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function syncBoolLabel(checkbox) {
+    const label = document.querySelector(`[data-bool-for="${checkbox.id}"]`);
+    if (!label) return;
+    const isChecked = Boolean(checkbox.checked);
+    label.textContent = isChecked ? 'true' : 'false';
+    label.classList.toggle('is-true', isChecked);
+    label.classList.toggle('is-false', !isChecked);
+  }
+
+  async function loadConfig() {
+    try {
+      const { config } = await api('/api/config');
+      $('cfg-bot-name').value = config.botName || '';
+      $('cfg-prefix').value = config.prefix ?? '!';
+      $('cfg-noprefix').checked = Boolean(config.noPrefix);
+      $('cfg-admin-uids').value = (config.adminUids || []).join('\n');
+      $('cfg-nickname').value = config.botNickname || '';
+      $('cfg-welcome').value = config.welcomeMessage || '';
+      $('cfg-appstate').value = '';
+
+      document.querySelectorAll('[data-option-key]').forEach((checkbox) => {
+        const key = checkbox.dataset.optionKey;
+        checkbox.checked = Boolean(config[key]);
+        syncBoolLabel(checkbox);
+      });
+
+      const sum = config.appStateSummary;
+      if (sum && sum.hasAppState) {
+        $('appstate-current-summary').textContent = `Saved AppState: ${sum.appStateCount} cookies${sum.cUser ? ` · Account UID ${sum.cUser}` : ''}${sum.hasRequiredCookies ? ' · c_user and xs detected.' : ' · Warning: missing c_user or xs cookie.'}`;
+      } else {
+        $('appstate-current-summary').textContent =
+          'No AppState saved yet. Export cookies as JSON using CookieEditor or C3C FbState.';
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function saveConfiguration(restartAfter = false) {
+    try {
+      const payload = {
+        botName: $('cfg-bot-name').value.trim(),
+        prefix: $('cfg-prefix').value.trim(),
+        noPrefix: $('cfg-noprefix').checked,
+        adminUids: $('cfg-admin-uids').value,
+        botNickname: $('cfg-nickname').value.trim(),
+        welcomeMessage: $('cfg-welcome').value.trim(),
+      };
+      document.querySelectorAll('[data-option-key]').forEach((checkbox) => {
+        payload[checkbox.dataset.optionKey] = Boolean(checkbox.checked);
+      });
+      const rawAppState = $('cfg-appstate').value.trim();
+      if (rawAppState) payload.appState = rawAppState;
+
+      await api('/api/config', { method: 'POST', body: payload });
+      $('cfg-appstate').value = '';
+      showToast('Configuration saved.', 'success');
+      await loadConfig();
+
+      if (restartAfter) {
+        showToast('Restarting bot...', 'info');
+        const res = await api('/api/bot/restart', { method: 'POST' });
+        updateStatusControls(res.status?.status);
+        showToast(res.message || 'Bot restarted.', 'success');
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function loadCommands() {
+    try {
+      const { commands } = await api('/api/commands');
+      allCommands = commands || [];
+      renderCategoryFilter();
+      renderCommands();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function renderCategoryFilter() {
+    const categories = ['All', ...new Set(allCommands.map((c) => c.category))];
+    const bar = $('cmd-filter-bar');
+    bar.textContent = '';
+    for (const cat of categories) {
+      const btn = el('button', `seg-btn${activeCategory === cat ? ' active' : ''}`, cat);
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        activeCategory = cat;
+        renderCategoryFilter();
+        renderCommands();
+      });
+      bar.appendChild(btn);
+    }
+  }
+
+  function renderCommands() {
+    const query = $('cmd-search').value.trim().toLowerCase();
+    const filtered = allCommands.filter((c) => {
+      if (activeCategory !== 'All' && c.category !== activeCategory) return false;
+      if (!query) return true;
+      return (
+        c.name.toLowerCase().includes(query) ||
+        c.category.toLowerCase().includes(query) ||
+        c.description.toLowerCase().includes(query) ||
+        c.usage.toLowerCase().includes(query)
+      );
+    });
+
+    const tbody = $('commands-table-body');
+    tbody.textContent = '';
+    if (filtered.length === 0) {
+      const tr = el('tr');
+      const td = el('td', 'empty-cell', 'No commands match your filter.');
+      td.colSpan = 7;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const cmd of filtered) {
+      const tr = el('tr');
+      tr.appendChild(el('td', 'mono cell-primary', cmd.name));
+      tr.appendChild(el('td', '', cmd.category));
+      tr.appendChild(el('td', 'mono', cmd.usage));
+      tr.appendChild(el('td', '', roleLabel(cmd.role)));
+      tr.appendChild(el('td', 'num mono', `${cmd.cooldown}s`));
+      tr.appendChild(el('td', '', cmd.description));
+      tr.appendChild(el('td', 'cell-sub', cmd.file));
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function loadBans() {
+    try {
+      const { users, threads } = await api('/api/bans');
+      $('ban-user-count').textContent = String((users || []).length);
+      $('ban-thread-count').textContent = String((threads || []).length);
+
+      const uBody = $('banned-users-body');
+      uBody.textContent = '';
+      if (!users || users.length === 0) {
+        const tr = el('tr');
+        const td = el('td', 'empty-cell', 'No banned users.');
+        td.colSpan = 3;
+        tr.appendChild(td);
+        uBody.appendChild(tr);
+      } else {
+        for (const u of users) {
+          const tr = el('tr');
+          const info = el('td');
+          info.appendChild(el('div', 'cell-primary', u.name || 'User'));
+          info.appendChild(el('div', 'cell-sub', u.uid));
+          tr.appendChild(info);
+          tr.appendChild(el('td', '', u.banReason || 'No reason'));
+          const act = el('td', 'num');
+          const btn = el('button', 'btn btn-secondary btn-sm', 'Unban');
+          btn.type = 'button';
+          btn.addEventListener('click', () => unban('user', u.uid));
+          act.appendChild(btn);
+          tr.appendChild(act);
+          uBody.appendChild(tr);
+        }
+      }
+
+      const tBody = $('banned-threads-body');
+      tBody.textContent = '';
+      if (!threads || threads.length === 0) {
+        const tr = el('tr');
+        const td = el('td', 'empty-cell', 'No banned group chats.');
+        td.colSpan = 3;
+        tr.appendChild(td);
+        tBody.appendChild(tr);
+      } else {
+        for (const t of threads) {
+          const tr = el('tr');
+          const info = el('td');
+          info.appendChild(el('div', 'cell-primary', t.name || 'Group Chat'));
+          info.appendChild(el('div', 'cell-sub', t.threadID));
+          tr.appendChild(info);
+          tr.appendChild(el('td', '', t.banReason || 'No reason'));
+          const act = el('td', 'num');
+          const btn = el('button', 'btn btn-secondary btn-sm', 'Unban');
+          btn.type = 'button';
+          btn.addEventListener('click', () => unban('group', t.threadID));
+          act.appendChild(btn);
+          tr.appendChild(act);
+          tBody.appendChild(tr);
+        }
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function unban(type, id) {
+    try {
+      await api(`/api/bans/${encodeURIComponent(type)}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      showToast(`Unbanned ${type} ${id}.`, 'success');
+      loadBans();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function loadEconomy() {
+    try {
+      const sort = $('eco-sort').value || 'wealth';
+      const [usersRes, threadsRes] = await Promise.all([
+        api(`/api/users?sort=${encodeURIComponent(sort)}`),
+        api('/api/threads'),
+      ]);
+
+      const uBody = $('users-table-body');
+      uBody.textContent = '';
+      const users = usersRes.users || [];
+      if (users.length === 0) {
+        const tr = el('tr');
+        const td = el('td', 'empty-cell', 'No players tracked yet.');
+        td.colSpan = 6;
+        tr.appendChild(td);
+        uBody.appendChild(tr);
+      } else {
+        for (const u of users) {
+          const tr = el('tr');
+          const nameCell = el('td');
+          nameCell.appendChild(el('div', 'cell-primary', u.name || 'User'));
+          nameCell.appendChild(el('div', 'cell-sub', u.uid));
+          tr.appendChild(nameCell);
+          tr.appendChild(el('td', 'num mono', `Lv.${u.level || 1}`));
+          tr.appendChild(el('td', 'num mono', formatMoney(u.balance || 0)));
+          tr.appendChild(el('td', 'num mono', formatMoney(u.bank || 0)));
+          tr.appendChild(el('td', 'num mono', `${u.wins || 0} / ${u.losses || 0}`));
+
+          const adj = el('td', 'num');
+          const wrap = el('div', 'inline-edit');
+          const input = el('input');
+          input.type = 'number';
+          input.min = '0';
+          input.value = String(Math.floor(u.balance || 0));
+          const btn = el('button', 'btn btn-secondary btn-sm', 'Set');
+          btn.type = 'button';
+          btn.addEventListener('click', async () => {
+            try {
+              await api(`/api/users/${encodeURIComponent(u.uid)}/balance`, {
+                method: 'POST',
+                body: { balance: Number(input.value) },
+              });
+              showToast(`Updated wallet for ${u.name}.`, 'success');
+              loadEconomy();
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+          wrap.appendChild(input);
+          wrap.appendChild(btn);
+          adj.appendChild(wrap);
+          tr.appendChild(adj);
+          uBody.appendChild(tr);
+        }
+      }
+
+      const tBody = $('threads-table-body');
+      tBody.textContent = '';
+      const threads = threadsRes.threads || [];
+      if (threads.length === 0) {
+        const tr = el('tr');
+        const td = el('td', 'empty-cell', 'No group chats tracked yet.');
+        td.colSpan = 6;
+        tr.appendChild(td);
+        tBody.appendChild(tr);
+      } else {
+        for (const t of threads) {
+          const tr = el('tr');
+          tr.appendChild(el('td', 'cell-primary', t.name || 'Group Chat'));
+          tr.appendChild(el('td', 'mono', t.threadID));
+          tr.appendChild(el('td', 'num mono', String(t.messageCount || 0)));
+          tr.appendChild(el('td', t.autoNicknameSet ? 'text-ok' : '', t.autoNicknameSet ? 'Set' : 'Pending'));
+          tr.appendChild(el('td', t.welcomeSent ? 'text-ok' : '', t.welcomeSent ? 'Sent' : 'No'));
+
+          const pCell = el('td');
+          const wrap = el('div', 'inline-edit');
+          const input = el('input');
+          input.type = 'text';
+          input.maxLength = 6;
+          input.placeholder = 'Default';
+          input.value = t.prefixOverride || '';
+          const btn = el('button', 'btn btn-secondary btn-sm', 'Save');
+          btn.type = 'button';
+          btn.addEventListener('click', async () => {
+            try {
+              await api(`/api/threads/${encodeURIComponent(t.threadID)}/prefix`, {
+                method: 'POST',
+                body: { prefixOverride: input.value.trim() },
+              });
+              showToast('Group prefix updated.', 'success');
+              loadEconomy();
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+          wrap.appendChild(input);
+          wrap.appendChild(btn);
+          pCell.appendChild(wrap);
+          tr.appendChild(pCell);
+          tBody.appendChild(tr);
+        }
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function loadLogs() {
+    try {
+      const { logs } = await api('/api/logs');
+      allLogs = logs || [];
+      renderLogs();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function renderLogs() {
+    const level = $('log-filter').value || 'all';
+    const box = $('log-stream');
+    box.textContent = '';
+
+    const list = allLogs.filter((entry) => level === 'all' || entry.level === level);
+    if (list.length === 0) {
+      box.appendChild(el('div', 'log-msg', 'No log entries yet.'));
+      return;
+    }
+
+    for (const entry of list) {
+      const row = el('div', 'log-line');
+      row.appendChild(el('span', 'log-time', formatTime(entry.timestamp)));
+      row.appendChild(el('span', `log-level ${entry.level}`, entry.level.toUpperCase()));
+      row.appendChild(el('span', 'log-source', entry.source));
+      row.appendChild(el('span', 'log-msg', entry.message));
+      box.appendChild(row);
+    }
+    box.scrollTop = box.scrollHeight;
+  }
+
+  // Event bindings
+  $('auth-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = $('auth-error');
+    errEl.classList.add('hidden');
+    const passcode = $('auth-passcode').value.trim();
+
+    try {
+      const data = await api('/api/auth/login', { method: 'POST', body: { passcode } });
+      authToken = data.token;
+      enterApp();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  });
+
+  $('logout-btn').addEventListener('click', async () => {
+    try {
+      await api('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore
+    }
+    authToken = '';
+    stopStreams();
+    await initAuth();
+  });
+
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
+  });
+
+  document.querySelectorAll('[data-jump]').forEach((btn) => {
+    btn.addEventListener('click', () => switchView(btn.dataset.jump));
+  });
+
+  document.querySelectorAll('[data-option-key]').forEach((checkbox) => {
+    checkbox.addEventListener('change', () => syncBoolLabel(checkbox));
+  });
+
+  $('header-toggle-btn').addEventListener('click', async () => {
+    const action = botStatus === 'running' || botStatus === 'starting' ? 'stop' : 'start';
+    try {
+      const res = await api(`/api/bot/${action}`, { method: 'POST' });
+      updateStatusControls(res.status?.status);
+      showToast(res.message || `Bot ${action}ed.`, 'success');
+      if (currentView === 'overview') loadOverview();
+    } catch (err) {
+      showToast(err.message, 'error');
+      loadOverview();
+    }
+  });
+
+  $('header-restart-btn').addEventListener('click', async () => {
+    try {
+      showToast('Restarting bot...', 'info');
+      const res = await api('/api/bot/restart', { method: 'POST' });
+      updateStatusControls(res.status?.status);
+      showToast(res.message || 'Bot restarted.', 'success');
+      loadOverview();
+    } catch (err) {
+      showToast(err.message, 'error');
+      loadOverview();
+    }
+  });
+
+  $('ov-stop-btn').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/bot/stop', { method: 'POST' });
+      updateStatusControls(res.status?.status);
+      showToast(res.message || 'Bot stopped.', 'success');
+      loadOverview();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  $('ov-refresh-btn').addEventListener('click', loadOverview);
+  $('eco-refresh-btn').addEventListener('click', loadEconomy);
+  $('eco-sort').addEventListener('change', loadEconomy);
+  $('cmd-search').addEventListener('input', renderCommands);
+  $('log-filter').addEventListener('change', renderLogs);
+
+  $('reload-cmds-btn').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/commands/reload', { method: 'POST' });
+      allCommands = res.commands || [];
+      renderCategoryFilter();
+      renderCommands();
+      showToast(`Reloaded ${res.count} commands.`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  $('config-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveConfiguration(false);
+  });
+
+  $('save-restart-btn').addEventListener('click', () => saveConfiguration(true));
+
+  $('clear-appstate-btn').addEventListener('click', async () => {
+    try {
+      await api('/api/config/appstate', { method: 'DELETE' });
+      showToast('Saved AppState cleared and bot stopped.', 'success');
+      loadConfig();
+      loadOverview();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  $('cfg-appstate-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      $('cfg-appstate').value = text;
+      $('appstate-file-note').textContent = `Loaded ${file.name}. Click Save configuration to store it.`;
+    } catch {
+      showToast('Could not read file.', 'error');
+    }
+  });
+
+  $('ban-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const type = $('ban-type').value;
+    const targetId = $('ban-target').value.trim();
+    const reason = $('ban-reason').value.trim();
+    try {
+      await api('/api/bans', { method: 'POST', body: { type, targetId, reason } });
+      $('ban-target').value = '';
+      $('ban-reason').value = '';
+      showToast(`Banned ${type} ${targetId}.`, 'success');
+      loadBans();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  $('clear-logs-btn').addEventListener('click', async () => {
+    try {
+      await api('/api/logs', { method: 'DELETE' });
+      allLogs = [];
+      renderLogs();
+      showToast('Logs cleared.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // Boot
+  initAuth();
+})();

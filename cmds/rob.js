@@ -1,0 +1,76 @@
+import { getOrCreateUser, saveUser } from '../utils/db.js';
+import { formatDuration, formatMoney, hasActiveBuff } from '../utils/economy.js';
+import { ECONOMY_DEFAULTS } from '../data/config.js';
+
+export default {
+  meta: {
+    name: 'rob',
+    aliases: ['steal', 'heist'],
+    usage: 'rob <@mention | uid>',
+    role: 0,
+    category: 'Economy',
+    cooldown: 10,
+    description: 'Attempt to steal coins from another player wallet. Blocked by Vault Padlock.',
+  },
+  async execute({ args, event, user, displayPrefix, reply }) {
+    const now = Date.now();
+    const last = user.lastRob ? new Date(user.lastRob).getTime() : 0;
+    if (last && now - last < ECONOMY_DEFAULTS.robCooldownMs) {
+      return reply(`Cool down first. You can attempt another heist in ${formatDuration(ECONOMY_DEFAULTS.robCooldownMs - (now - last))}.`);
+    }
+
+    const mentionId = Object.keys(event.mentions || {})[0];
+    const targetId = mentionId || args.find((a) => /^\d{5,25}$/.test(a));
+    if (!targetId) {
+      return reply(`Usage: ${displayPrefix}rob <@mention | uid>`);
+    }
+    if (targetId === user.uid) {
+      return reply('You cannot rob yourself.');
+    }
+
+    const wallet = Math.floor(user.balance || 0);
+    if (wallet < 200) {
+      return reply(`You need at least ${formatMoney(200)} in your wallet to cover potential heist fines.`);
+    }
+
+    const target = await getOrCreateUser(targetId);
+    if (hasActiveBuff(target, 'shieldUntil')) {
+      await saveUser(user.uid, { lastRob: new Date(now) });
+      return reply(`${target.name} has an active Vault Padlock! Your attempt was blocked.`);
+    }
+
+    const targetWallet = Math.floor(target.balance || 0);
+    if (targetWallet < 150) {
+      return reply(`${target.name} does not have enough coins in their wallet to rob.`);
+    }
+
+    const success = Math.random() < 0.42;
+    if (success) {
+      const percent = 0.12 + Math.random() * 0.22;
+      const stolen = Math.max(50, Math.min(Math.floor(targetWallet * percent), 5000));
+      await saveUser(user.uid, {
+        balance: wallet + stolen,
+        wins: (user.wins || 0) + 1,
+        totalWon: (user.totalWon || 0) + stolen,
+        lastRob: new Date(now),
+      });
+      await saveUser(targetId, {
+        balance: targetWallet - stolen,
+      });
+      return reply(
+        `HEIST SUCCESS\nYou stole ${formatMoney(stolen)} from ${target.name}!\nYour Wallet: ${formatMoney(wallet + stolen)}`
+      );
+    }
+
+    const fine = Math.min(wallet, Math.max(120, Math.floor(wallet * 0.15)));
+    await saveUser(user.uid, {
+      balance: wallet - fine,
+      losses: (user.losses || 0) + 1,
+      totalLost: (user.totalLost || 0) + fine,
+      lastRob: new Date(now),
+    });
+    return reply(
+      `CAUGHT!\nYou failed to rob ${target.name} and paid a ${formatMoney(fine)} fine.\nYour Wallet: ${formatMoney(wallet - fine)}`
+    );
+  },
+};

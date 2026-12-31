@@ -1,0 +1,496 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import express from 'express';
+import {
+  connectDatabase,
+  getConfig,
+  getDatabaseStatus,
+  getRecentCommandLogs,
+  getStats,
+  listThreads,
+  listUsers,
+  saveConfig,
+  saveThread,
+  saveUser,
+  getOrCreateUser,
+  setThreadBan,
+  setUserBan,
+} from './utils/db.js';
+import { logger, logBus } from './utils/logger.js';
+import {
+  cleanString,
+  hasNoSqlKeys,
+  isValidUid,
+  parseAdminUids,
+  parseAppState,
+  summarizeAppState,
+} from './utils/validator.js';
+import { getCommandList, loadCommands } from './handlers/commandHandler.js';
+import { getBotStatus, restartBot, startBot, stopBot } from './handlers/botManager.js';
+
+const PORT = Number(process.env.PORT) || 3000;
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const activeTokens = new Map();
+const sseTickets = new Map();
+
+// Clean security headers (iframe-friendly for preview)
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'"
+  );
+  next();
+});
+
+app.use(express.json({ limit: '2mb' }));
+
+// Reject bodies with NoSQL operator keys on non-appstate routes
+app.use('/api', (req, res, next) => {
+  if (req.body && typeof req.body === 'object' && req.path !== '/config') {
+    if (hasNoSqlKeys(req.body)) {
+      return res.status(400).json({ error: 'Invalid input keys.' });
+    }
+  }
+  next();
+});
+
+// Auth helpers
+function hashPasscode(passcode, salt = crypto.randomBytes(16).toString('hex')) {
+  const derived = crypto.scryptSync(String(passcode), salt, 64).toString('hex');
+  return { hash: derived, salt };
+}
+
+function safeEqualHex(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function createSessionToken() {
+  const payload = crypto.randomBytes(24).toString('hex');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
+  const token = `${payload}.${sig}`;
+  activeTokens.set(token, Date.now() + TOKEN_TTL_MS);
+  return token;
+}
+
+function verifySessionToken(token) {
+  if (!token || typeof token !== 'string') return false;
+  const exp = activeTokens.get(token);
+  if (!exp || exp < Date.now()) {
+    activeTokens.delete(token);
+    return false;
+  }
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(parts[0]).digest('hex');
+  return safeEqualHex(parts[1], expectedSig);
+}
+
+function extractBearer(req) {
+  const header = req.headers.authorization || '';
+  if (!header.startsWith('Bearer ')) return '';
+  return header.slice(7).trim();
+}
+
+function requireAuth(req, res, next) {
+  const token = extractBearer(req);
+  if (!verifySessionToken(token)) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  next();
+}
+
+// Salted scrypt hash for dashboard admin passcode (no env var required)
+const ADMIN_PASSCODE_SALT = '5a1781607c0709f5419e43713f389ccc';
+const ADMIN_PASSCODE_HASH =
+  'c6b1d7c930e666533c491d6fc2e917aefb6bf9da41d042831c236d812fadcdf343fc0e42db5f980f1f3a1c6d65ed89cfbafc1ae9a7c66fbcad8ac826f7f56ccf';
+
+function sanitizeConfigForClient(config) {
+  const summary = summarizeAppState(config.appState);
+  return {
+    botName: config.botName || 'Mint Bot',
+    botNickname: config.botNickname || '[ ! ] Mint Bot',
+    welcomeMessage: config.welcomeMessage || '',
+    prefix: config.prefix ?? '!',
+    noPrefix: Boolean(config.noPrefix),
+    adminUids: Array.isArray(config.adminUids) ? config.adminUids : [],
+    autoStart: Boolean(config.autoStart),
+    online: Boolean(config.online),
+    forceLogin: Boolean(config.forceLogin),
+    updatePresence: Boolean(config.updatePresence),
+    listenEvents: Boolean(config.listenEvents),
+    selfListen: Boolean(config.selfListen),
+    selfListenEvent: Boolean(config.selfListenEvent),
+    autoMarkDelivery: Boolean(config.autoMarkDelivery),
+    autoMarkRead: Boolean(config.autoMarkRead),
+    listenTyping: Boolean(config.listenTyping),
+    autoReconnect: Boolean(config.autoReconnect),
+    emitReady: Boolean(config.emitReady),
+    randomUserAgent: Boolean(config.randomUserAgent),
+    botUid: config.botUid || summary.cUser || '',
+    lastStartedAt: config.lastStartedAt || null,
+    appStateSummary: summary,
+  };
+}
+
+// Public auth endpoints
+app.get('/api/auth/state', (req, res) => {
+  const token = extractBearer(req);
+  const authenticated = verifySessionToken(token);
+  res.json({ mode: 'login', authenticated, dbMode: getDatabaseStatus().mode });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  try {
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+    if (!passcode) {
+      return res.status(400).json({ error: 'Passcode is required.' });
+    }
+
+    const { hash } = hashPasscode(passcode, ADMIN_PASSCODE_SALT);
+    if (!safeEqualHex(hash, ADMIN_PASSCODE_HASH)) {
+      return res.status(401).json({ error: 'Incorrect passcode.' });
+    }
+
+    res.json({ ok: true, token: createSessionToken() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const token = extractBearer(req);
+  if (token) activeTokens.delete(token);
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/sse-ticket', requireAuth, (req, res) => {
+  const ticket = crypto.randomBytes(20).toString('hex');
+  sseTickets.set(ticket, Date.now() + 30000);
+  res.json({ ticket });
+});
+
+// Protected SSE live log stream
+app.get('/api/logs/stream', (req, res) => {
+  const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
+  const exp = sseTickets.get(ticket);
+  sseTickets.delete(ticket);
+  if (!exp || exp < Date.now()) {
+    return res.status(401).json({ error: 'Invalid or expired stream ticket.' });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const onLog = (entry) => {
+    res.write(`event: log\ndata: ${JSON.stringify(entry)}\n\n`);
+  };
+  const onClear = () => {
+    res.write(`event: clear\ndata: {}\n\n`);
+  };
+
+  logBus.on('log', onLog);
+  logBus.on('clear', onClear);
+
+  const keepAlive = setInterval(() => {
+    res.write(': ping\n\n');
+  }, 20000);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    logBus.off('log', onLog);
+    logBus.off('clear', onClear);
+  });
+});
+
+// Protected management endpoints
+app.get('/api/overview', requireAuth, async (req, res) => {
+  try {
+    const [config, stats, recentCommands] = await Promise.all([
+      getConfig(),
+      getStats(),
+      getRecentCommandLogs(15),
+    ]);
+    res.json({
+      bot: getBotStatus(),
+      database: getDatabaseStatus(),
+      config: sanitizeConfigForClient(config),
+      stats,
+      recentCommands,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/config', requireAuth, async (req, res) => {
+  try {
+    const config = await getConfig();
+    res.json({ config: sanitizeConfigForClient(config) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/config', requireAuth, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const patch = {};
+
+    if (typeof body.botName === 'string') {
+      patch.botName = cleanString(body.botName, 40) || 'Mint Bot';
+    }
+    if (typeof body.botNickname === 'string') {
+      patch.botNickname = cleanString(body.botNickname, 64) || '[ ! ] Mint Bot';
+    }
+    if (typeof body.welcomeMessage === 'string') {
+      patch.welcomeMessage = cleanString(body.welcomeMessage, 500);
+    }
+    if (typeof body.prefix === 'string') {
+      patch.prefix = cleanString(body.prefix, 6);
+    }
+    const booleanOptions = [
+      'noPrefix',
+      'autoStart',
+      'online',
+      'forceLogin',
+      'updatePresence',
+      'listenEvents',
+      'selfListen',
+      'selfListenEvent',
+      'autoMarkDelivery',
+      'autoMarkRead',
+      'listenTyping',
+      'autoReconnect',
+      'emitReady',
+      'randomUserAgent',
+    ];
+    for (const key of booleanOptions) {
+      if (typeof body[key] === 'boolean') {
+        patch[key] = body[key];
+      }
+    }
+    if (body.adminUids !== undefined) {
+      patch.adminUids = parseAdminUids(body.adminUids);
+    }
+
+    if (body.appState !== undefined && body.appState !== '' && body.appState !== null) {
+      const sanitizedState = parseAppState(body.appState);
+      patch.appState = sanitizedState;
+      const summary = summarizeAppState(sanitizedState);
+      if (summary.cUser) patch.botUid = summary.cUser;
+    }
+
+    const updated = await saveConfig(patch);
+    logger.success('config', 'Bot configuration saved.');
+    res.json({ ok: true, config: sanitizeConfigForClient(updated) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/config/appstate', requireAuth, async (req, res) => {
+  try {
+    await stopBot();
+    const updated = await saveConfig({ appState: [], botUid: '' });
+    logger.warn('config', 'Saved AppState cleared.');
+    res.json({ ok: true, config: sanitizeConfigForClient(updated) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/bot/start', requireAuth, async (req, res) => {
+  const result = await startBot();
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/bot/stop', requireAuth, async (req, res) => {
+  const result = await stopBot();
+  res.json(result);
+});
+
+app.post('/api/bot/restart', requireAuth, async (req, res) => {
+  const result = await restartBot();
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.get('/api/commands', requireAuth, (req, res) => {
+  res.json({ commands: getCommandList() });
+});
+
+app.post('/api/commands/reload', requireAuth, async (req, res) => {
+  const commands = await loadCommands();
+  res.json({ ok: true, count: commands.length, commands });
+});
+
+app.get('/api/bans', requireAuth, async (req, res) => {
+  try {
+    const [users, threads] = await Promise.all([
+      listUsers({ bannedOnly: true, limit: 200 }),
+      listThreads({ bannedOnly: true, limit: 200 }),
+    ]);
+    res.json({ users, threads });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/bans', requireAuth, async (req, res) => {
+  try {
+    const type = req.body?.type === 'group' ? 'group' : 'user';
+    const targetId = cleanString(String(req.body?.targetId || ''), 30);
+    const reason = cleanString(req.body?.reason || '', 240) || 'Banned from management dashboard';
+
+    if (!isValidUid(targetId)) {
+      return res.status(400).json({ error: 'Provide a valid numeric Facebook UID or Thread ID.' });
+    }
+
+    if (type === 'group') {
+      const record = await setThreadBan(targetId, true, reason, 'dashboard');
+      logger.warn('ban', `Banned group chat ${targetId}: ${reason}`);
+      return res.json({ ok: true, record });
+    }
+
+    const record = await setUserBan(targetId, true, reason, 'dashboard');
+    logger.warn('ban', `Banned user ${targetId}: ${reason}`);
+    res.json({ ok: true, record });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/bans/:type/:id', requireAuth, async (req, res) => {
+  try {
+    const type = req.params.type === 'group' ? 'group' : 'user';
+    const targetId = cleanString(req.params.id, 30);
+    if (!isValidUid(targetId)) {
+      return res.status(400).json({ error: 'Invalid ID.' });
+    }
+    if (type === 'group') {
+      const record = await setThreadBan(targetId, false);
+      logger.success('ban', `Unbanned group chat ${targetId}.`);
+      return res.json({ ok: true, record });
+    }
+    const record = await setUserBan(targetId, false);
+    logger.success('ban', `Unbanned user ${targetId}.`);
+    res.json({ ok: true, record });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/users', requireAuth, async (req, res) => {
+  try {
+    const sortBy = ['wealth', 'level', 'wins', 'commands'].includes(req.query.sort)
+      ? req.query.sort
+      : 'wealth';
+    const users = await listUsers({ limit: 100, sortBy });
+    res.json({ users });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/users/:uid/balance', requireAuth, async (req, res) => {
+  try {
+    const uid = cleanString(req.params.uid, 30);
+    if (!isValidUid(uid)) return res.status(400).json({ error: 'Invalid UID.' });
+    const amount = Math.floor(Number(req.body?.balance));
+    const bank = req.body?.bank !== undefined ? Math.floor(Number(req.body.bank)) : undefined;
+    if (!Number.isFinite(amount) || amount < 0) {
+      return res.status(400).json({ error: 'Balance must be a non-negative number.' });
+    }
+    const current = await getOrCreateUser(uid);
+    const updates = { balance: amount };
+    if (bank !== undefined && Number.isFinite(bank) && bank >= 0) updates.bank = bank;
+    const updated = await saveUser(uid, updates);
+    logger.info('economy', `Updated balance for ${current.name} (${uid}) to ${amount}.`);
+    res.json({ ok: true, user: updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/threads', requireAuth, async (req, res) => {
+  try {
+    const threads = await listThreads({ limit: 100 });
+    res.json({ threads });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/threads/:threadID/prefix', requireAuth, async (req, res) => {
+  try {
+    const threadID = cleanString(req.params.threadID, 30);
+    if (!isValidUid(threadID)) return res.status(400).json({ error: 'Invalid Thread ID.' });
+    const prefixOverride = cleanString(req.body?.prefixOverride || '', 6);
+    const updated = await saveThread(threadID, { prefixOverride });
+    logger.info('thread', `Prefix override for ${threadID} set to "${prefixOverride || 'default'}".`);
+    res.json({ ok: true, thread: updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/logs', requireAuth, (req, res) => {
+  res.json({ logs: logger.getAll() });
+});
+
+app.delete('/api/logs', requireAuth, (req, res) => {
+  logger.clear();
+  res.json({ ok: true });
+});
+
+// Pure HTML static frontend
+const publicDir = path.resolve(process.cwd(), 'public');
+app.use(express.static(publicDir, { extensions: ['html'] }));
+
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api/')) {
+    return res.status(404).json({ error: 'Endpoint not found.' });
+  }
+  res.sendFile(path.join(publicDir, 'index.html'));
+});
+
+async function bootstrap() {
+  logger.info('server', 'Initializing Messenger Bot Console...');
+  await connectDatabase();
+  await loadCommands();
+
+  const config = await getConfig();
+  if (config.autoStart && Array.isArray(config.appState) && config.appState.length > 0) {
+    logger.info('startup', 'Saved AppState detected with Auto-Start enabled. Connecting ws3-fca...');
+    startBot().catch((err) => logger.error('startup', err?.message || String(err)));
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    logger.success('server', `Server listening on http://localhost:${PORT}`);
+  });
+}
+
+process.on('SIGINT', async () => {
+  await stopBot();
+  process.exit(0);
+});
+
+process.on('SIGTERM', async () => {
+  await stopBot();
+  process.exit(0);
+});
+
+bootstrap();
