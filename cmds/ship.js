@@ -1,5 +1,5 @@
-import { getOrCreateUser, saveUser } from '../utils/db.js';
-import { getThreadInfoSafe, getUserName } from '../utils/messenger.js';
+import { getThreadInfoSafe } from '../utils/messenger.js';
+import { getStrictUserName, isBotUser, resolveMentions, resolveTargetUid } from '../utils/users.js';
 import { renderProgressBar } from '../utils/economy.js';
 import { pickPairMessage } from '../data/pairMessages.js';
 import { ARROWS, BOX, LINES, SYMBOLS } from '../utils/symbols.js';
@@ -22,41 +22,6 @@ function resolveAdminSet(config, threadInfo) {
     }
   }
   return admins;
-}
-
-function buildNameLookup(threadInfo) {
-  const map = new Map();
-  if (Array.isArray(threadInfo?.userInfo)) {
-    for (const info of threadInfo.userInfo) {
-      if (info?.id && info?.name) {
-        map.set(String(info.id), String(info.name).trim());
-      }
-    }
-  }
-  return map;
-}
-
-async function resolveMemberName(api, uid, nameLookup, mentionName = '') {
-  if (mentionName) {
-    const cleaned = mentionName.replace(/^@/, '').trim();
-    if (cleaned) return cleaned;
-  }
-
-  const cleanUid = String(uid);
-  const fromThread = nameLookup.get(cleanUid);
-  if (fromThread) return fromThread;
-
-  const stored = await getOrCreateUser(cleanUid);
-  if (stored?.name && stored.name !== 'Messenger User') {
-    return stored.name;
-  }
-
-  const fetched = await getUserName(api, cleanUid);
-  if (fetched && fetched !== 'Messenger User') {
-    await saveUser(cleanUid, { name: fetched });
-    return fetched;
-  }
-  return cleanUid;
 }
 
 function pickRandom(list) {
@@ -107,12 +72,12 @@ async function executeShip({
     return { error: `${SYMBOLS.warn} This command works in group chats only.` };
   }
 
-  const nameLookup = buildNameLookup(threadInfo);
   const adminSet = resolveAdminSet(config, threadInfo);
+  const infoIds = Array.isArray(threadInfo.userInfo) ? threadInfo.userInfo.map((i) => String(i?.id || '')) : [];
   const participantIDs = [
     ...new Set([
       ...(Array.isArray(threadInfo.participantIDs) ? threadInfo.participantIDs.map((id) => String(id)) : []),
-      ...nameLookup.keys(),
+      ...infoIds,
     ]),
   ].filter(Boolean);
 
@@ -123,18 +88,18 @@ async function executeShip({
   let modeLabel = noAdmin ? 'Random (no admins)' : 'Random GC member';
 
   if (mentions.length >= 2) {
-    firstUid = String(mentions[0][0]);
-    firstMentionName = mentions[0][1];
-    secondUid = String(mentions[1][0]);
-    secondMentionName = mentions[1][1];
+    firstUid = String(mentions[0].uid);
+    firstMentionName = mentions[0].name;
+    secondUid = String(mentions[1].uid);
+    secondMentionName = mentions[1].name;
     modeLabel = 'Mentioned pair';
   } else if (mentions.length === 1) {
-    secondUid = String(mentions[0][0]);
-    secondMentionName = mentions[0][1];
+    secondUid = String(mentions[0].uid);
+    secondMentionName = mentions[0].name;
     if (secondUid === String(senderUid)) {
       return { error: `${SYMBOLS.warn} You cannot ship yourself. Mention or reply to someone else.` };
     }
-    if (botUid && secondUid === String(botUid)) {
+    if (isBotUser(secondUid, botUid)) {
       return { error: `${SYMBOLS.warn} You cannot ship with the bot. Pick a group member instead.` };
     }
     if (noAdmin && adminSet.has(secondUid)) {
@@ -146,7 +111,7 @@ async function executeShip({
     if (secondUid === String(senderUid)) {
       return { error: `${SYMBOLS.warn} You cannot ship yourself. Reply to someone else.` };
     }
-    if (botUid && secondUid === String(botUid)) {
+    if (isBotUser(secondUid, botUid)) {
       return { error: `${SYMBOLS.warn} You cannot ship with the bot. Pick a group member instead.` };
     }
     if (noAdmin && adminSet.has(secondUid)) {
@@ -155,7 +120,7 @@ async function executeShip({
     modeLabel = 'Replied match';
   } else if (twoRandom) {
     const pool = participantIDs.filter((uid) => {
-      if (botUid && uid === String(botUid)) return false;
+      if (isBotUser(uid, botUid)) return false;
       if (noAdmin && adminSet.has(uid)) return false;
       return true;
     });
@@ -173,7 +138,7 @@ async function executeShip({
   } else {
     const pool = participantIDs.filter((uid) => {
       if (uid === String(senderUid)) return false;
-      if (botUid && uid === String(botUid)) return false;
+      if (isBotUser(uid, botUid)) return false;
       if (noAdmin && adminSet.has(uid)) return false;
       return true;
     });
@@ -187,11 +152,14 @@ async function executeShip({
     secondUid = pickRandom(pool);
   }
 
-  const firstName =
-    firstUid === String(senderUid) && senderName && senderName !== 'Messenger User'
-      ? senderName
-      : await resolveMemberName(api, firstUid, nameLookup, firstMentionName);
-  const secondName = await resolveMemberName(api, secondUid, nameLookup, secondMentionName);
+  const firstName = await getStrictUserName(api, firstUid, {
+    threadInfo,
+    mentionName: firstMentionName || (firstUid === String(senderUid) ? senderName : ''),
+  });
+  const secondName = await getStrictUserName(api, secondUid, {
+    threadInfo,
+    mentionName: secondMentionName,
+  });
 
   const percent = Math.floor(Math.random() * 101);
   const { bracket, message } = pickPairMessage(percent);
@@ -222,11 +190,9 @@ export default {
       joined.includes("don't admin");
     const twoRandom = args.some((arg) => TWO_RANDOM_FLAGS.has(arg.toLowerCase()));
 
-    const mentions = Object.entries(event.mentions || {});
-    const replyTargetUid =
-      mentions.length === 0 && event.type === 'message_reply' && event.messageReply?.senderID
-        ? String(event.messageReply.senderID)
-        : '';
+    const mentions = resolveMentions(event);
+    const target = resolveTargetUid({ event, args: [], user, allowSelf: false, botUid });
+    const replyTargetUid = mentions.length === 0 && target.source === 'reply' ? target.uid : '';
 
     const result = await executeShip({
       api,

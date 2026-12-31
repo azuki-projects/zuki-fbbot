@@ -962,6 +962,32 @@ select:focus {
   word-break: break-word;
 }
 
+/* Quiz JSON preview */
+.code-box {
+  margin: 16px 24px 10px;
+  padding: 14px 16px;
+  background: var(--bg-console);
+  color: #e2e8f0;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.quiz-hint {
+  margin: 0 24px 18px;
+}
+
+.quiz-hint code {
+  font-family: var(--font-mono);
+  background: var(--bg-subtle);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--ink);
+}
+
 /* Responsive */
 @media (max-width: 1024px) {
   .metric-grid {

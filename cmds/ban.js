@@ -1,4 +1,5 @@
 import { listThreads, listUsers, setThreadBan, setUserBan } from '../utils/db.js';
+import { resolveTargetUid } from '../utils/users.js';
 import { buildCard, SYMBOLS } from '../utils/symbols.js';
 import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
@@ -51,12 +52,13 @@ export default {
 
     if (action === 'unban') {
       const targetType = (args[1] || 'user').toLowerCase();
-      const mentionId = Object.keys(event.mentions || {})[0];
-      const targetId = mentionId || args[2] || (targetType === 'group' ? event.threadID : '');
+      const isGroup = ['group', 'gc', 'thread'].includes(targetType);
+      const resolved = resolveTargetUid({ event, args: args.slice(2), user, allowSelf: false });
+      const targetId = isGroup ? args[2] || event.threadID : resolved.uid;
       if (!/^\d{5,25}$/.test(String(targetId || ''))) {
         return reply(`Usage: ${displayPrefix}ban unban <user|group> <id>`);
       }
-      if (['group', 'gc', 'thread'].includes(targetType)) {
+      if (isGroup) {
         await setThreadBan(targetId, false);
         return reply(`${SYMBOLS.check} Unbanned group chat ${targetId}.`);
       }
@@ -65,13 +67,13 @@ export default {
     }
 
     if (['user', 'group', 'gc', 'thread'].includes(action)) {
-      const mentionId = Object.keys(event.mentions || {})[0];
       const isGroup = ['group', 'gc', 'thread'].includes(action);
-      const targetId = isGroup ? args[1] || event.threadID : mentionId || args[1];
+      const resolved = resolveTargetUid({ event, args: args.slice(1), user, allowSelf: false });
+      const targetId = isGroup ? args[1] || event.threadID : resolved.uid;
       if (!/^\d{5,25}$/.test(String(targetId || ''))) {
         return reply(`Usage: ${displayPrefix}ban ${action} <id> [reason]`);
       }
-      const reasonIdx = mentionId ? 1 : 2;
+      const reasonIdx = resolved.source === 'mention' || resolved.source === 'reply' ? 1 : 2;
       const reason = args.slice(reasonIdx).join(' ').trim() || 'Violated bot rules';
       if (isGroup) {
         await setThreadBan(targetId, true, reason, user.uid);

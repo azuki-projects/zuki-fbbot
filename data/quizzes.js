@@ -1,0 +1,110 @@
+export const QUIZ_DIFFICULTIES = ['easy', 'medium', 'hard', 'extreme'];
+
+export const QUIZ_JSON_SKELETON = {
+  question: 'What is the capital city of Japan?',
+  choices: ['Seoul', 'Tokyo', 'Bangkok', 'Manila'],
+  answerIndex: 1,
+  difficulty: 'easy',
+  category: 'Geography',
+};
+
+export const DEFAULT_QUIZZES = [
+  {
+    question: 'What planet is known as the Red Planet?',
+    choices: ['Venus', 'Mars', 'Jupiter', 'Saturn'],
+    answerIndex: 1,
+    difficulty: 'easy',
+    category: 'Science',
+  },
+  {
+    question: 'How many continents are there on Earth?',
+    choices: ['5', '6', '7', '8'],
+    answerIndex: 2,
+    difficulty: 'easy',
+    category: 'Geography',
+  },
+  {
+    question: 'Which language runs natively in web browsers?',
+    choices: ['Python', 'JavaScript', 'C++', 'Rust'],
+    answerIndex: 1,
+    difficulty: 'easy',
+    category: 'Tech',
+  },
+  {
+    question: 'What gas do plants absorb from the atmosphere for photosynthesis?',
+    choices: ['Oxygen', 'Nitrogen', 'Carbon Dioxide', 'Helium'],
+    answerIndex: 2,
+    difficulty: 'easy',
+    category: 'Science',
+  },
+  {
+    question: 'What is the chemical symbol for Gold?',
+    choices: ['Ag', 'Gd', 'Au', 'Go'],
+    answerIndex: 2,
+    difficulty: 'medium',
+    category: 'Science',
+  },
+  {
+    question: 'Which HTTP status code means "Not Found"?',
+    choices: ['200', '301', '404', '500'],
+    answerIndex: 2,
+    difficulty: 'medium',
+    category: 'Tech',
+  },
+  {
+    question: 'Who painted the Starry Night?',
+    choices: ['Pablo Picasso', 'Claude Monet', 'Vincent van Gogh', 'Leonardo da Vinci'],
+    answerIndex: 2,
+    difficulty: 'medium',
+    category: 'Art',
+  },
+  {
+    question: 'Which ocean is the largest on Earth?',
+    choices: ['Atlantic Ocean', 'Indian Ocean', 'Arctic Ocean', 'Pacific Ocean'],
+    answerIndex: 3,
+    difficulty: 'medium',
+    category: 'Geography',
+  },
+  {
+    question: 'What is the time complexity of binary search on a sorted array?',
+    choices: ['O(1)', 'O(log n)', 'O(n)', 'O(n log n)'],
+    answerIndex: 1,
+    difficulty: 'hard',
+    category: 'Tech',
+  },
+  {
+    question: 'Which scientist developed the three laws of motion?',
+    choices: ['Isaac Newton', 'Albert Einstein', 'Nikola Tesla', 'Galileo Galilei'],
+    answerIndex: 0,
+    difficulty: 'hard',
+    category: 'Science',
+  },
+  {
+    question: 'What is the deepest known oceanic trench on Earth?',
+    choices: ['Tonga Trench', 'Java Trench', 'Mariana Trench', 'Puerto Rico Trench'],
+    answerIndex: 2,
+    difficulty: 'hard',
+    category: 'Geography',
+  },
+  {
+    question: 'Which element has the highest melting point of all pure metals?',
+    choices: ['Titanium', 'Tungsten', 'Osmium', 'Platinum'],
+    answerIndex: 1,
+    difficulty: 'extreme',
+    category: 'Science',
+  },
+  {
+    question: 'In distributed systems, what does the "P" in the CAP theorem stand for?',
+    choices: ['Persistence', 'Parallelism', 'Partition Tolerance', 'Performance'],
+    answerIndex: 2,
+    difficulty: 'extreme',
+    category: 'Tech',
+  },
+  {
+    question: 'What year was the Treaty of Westphalia signed?',
+    choices: ['1492', '1648', '1776', '1815'],
+    answerIndex: 1,
+    difficulty: 'extreme',
+    category: 'History',
+  },
+];

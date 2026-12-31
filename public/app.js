@@ -6,6 +6,15 @@
   let botStatus = 'stopped';
   let allCommands = [];
   let activeCategory = 'All';
+  let allQuizzes = [];
+  let activeQuizDifficulty = 'all';
+  let quizSkeleton = {
+    question: 'What is the capital city of Japan?',
+    choices: ['Seoul', 'Tokyo', 'Bangkok', 'Manila'],
+    answerIndex: 1,
+    difficulty: 'easy',
+    category: 'Geography',
+  };
   let allLogs = [];
   let sseSource = null;
   let pollTimer = null;
@@ -15,6 +24,7 @@
     overview: 'Overview',
     setup: 'Bot Setup',
     commands: 'Commands',
+    quizzes: 'Quizzes',
     bans: 'Ban List',
     economy: 'Economy & Groups',
     console: 'Live Console',
@@ -58,8 +68,29 @@
     return d.toLocaleTimeString([], { hour12: false });
   }
 
+  const SUFFIXES = [
+    '', 'K', 'M', 'B', 'T',
+    'Qa', 'Qi', 'Sx', 'Sp', 'Oc', 'No',
+    'Dc', 'Ud', 'Dd', 'Td', 'Qad', 'Qid', 'Sxd', 'Spd', 'Ocd', 'Nod',
+    'Vg', 'Uvg', 'Dvg', 'Tvg', 'Qavg', 'Qivg', 'Sxvg', 'Spvg', 'Ocvg', 'Novg',
+    'Tg', 'Utg', 'Dtg', 'Ttg', 'Qatg', 'Qitg', 'Sxtg', 'Sptg', 'Octg', 'Notg',
+    'Ce', 'Uce', 'Dce',
+  ];
+
   function formatMoney(n) {
-    return `₱${Math.floor(Number(n) || 0).toLocaleString('en-US')}`;
+    const num = Number(n);
+    if (!Number.isFinite(num)) return '₱0';
+    const sign = num < 0 ? '-' : '';
+    const abs = Math.abs(Math.floor(num));
+    if (abs < 1000) return `₱${sign}${abs}`;
+    const tier = Math.min(Math.floor(Math.log10(abs) / 3), SUFFIXES.length - 1);
+    let scaled = abs / Math.pow(1000, tier);
+    let finalTier = tier;
+    if (Number(scaled.toFixed(2)) >= 1000 && finalTier < SUFFIXES.length - 1) {
+      finalTier += 1;
+      scaled = abs / Math.pow(1000, finalTier);
+    }
+    return `₱${sign}${scaled.toFixed(2).replace(/\.?0+$/, '')}${SUFFIXES[finalTier]}`;
   }
 
   function roleLabel(role) {
@@ -104,6 +135,7 @@
     if (view === 'overview') loadOverview();
     if (view === 'setup') loadConfig();
     if (view === 'commands') loadCommands();
+    if (view === 'quizzes') loadQuizzes();
     if (view === 'bans') loadBans();
     if (view === 'economy') loadEconomy();
     if (view === 'console') loadLogs();
@@ -422,6 +454,114 @@
     }
   }
 
+  function renderQuizSkeleton() {
+    const preview = $('quiz-skeleton-preview');
+    if (!preview) return;
+    preview.textContent = JSON.stringify(quizSkeleton, null, 2);
+  }
+
+  function renderQuizStats(stats) {
+    const s = stats || {};
+    $('quiz-stat-total').textContent = String(s.total || 0);
+    $('quiz-stat-easy').textContent = String(s.easy || 0);
+    $('quiz-stat-medium').textContent = String(s.medium || 0);
+    $('quiz-stat-hard').textContent = String((s.hard || 0) + (s.extreme || 0));
+  }
+
+  function renderQuizFilter() {
+    const diffs = [
+      { key: 'all', label: 'All' },
+      { key: 'easy', label: 'Easy' },
+      { key: 'medium', label: 'Medium' },
+      { key: 'hard', label: 'Hard' },
+      { key: 'extreme', label: 'Extreme' },
+    ];
+    const bar = $('quiz-filter-bar');
+    bar.textContent = '';
+    for (const d of diffs) {
+      const btn = el('button', `seg-btn${activeQuizDifficulty === d.key ? ' active' : ''}`, d.label);
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        activeQuizDifficulty = d.key;
+        renderQuizFilter();
+        renderQuizzes();
+      });
+      bar.appendChild(btn);
+    }
+  }
+
+  function renderQuizzes() {
+    const query = $('quiz-search').value.trim().toLowerCase();
+    const filtered = allQuizzes.filter((q) => {
+      if (activeQuizDifficulty !== 'all' && q.difficulty !== activeQuizDifficulty) return false;
+      if (!query) return true;
+      return (
+        q.question.toLowerCase().includes(query) ||
+        (q.category || '').toLowerCase().includes(query) ||
+        (q.choices || []).some((c) => String(c).toLowerCase().includes(query))
+      );
+    });
+
+    const tbody = $('quizzes-table-body');
+    tbody.textContent = '';
+    if (filtered.length === 0) {
+      const tr = el('tr');
+      const td = el('td', 'empty-cell', 'No quizzes match your filter.');
+      td.colSpan = 5;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    for (const q of filtered) {
+      const tr = el('tr');
+      const qCell = el('td');
+      qCell.appendChild(el('div', 'cell-primary', q.question));
+      const choiceText = (q.choices || [])
+        .map((c, idx) => `${letters[idx] || idx + 1}) ${c}`)
+        .join(' · ');
+      qCell.appendChild(el('div', 'cell-sub', choiceText));
+      tr.appendChild(qCell);
+
+      tr.appendChild(el('td', 'mono', q.difficulty || 'easy'));
+      tr.appendChild(el('td', '', q.category || 'General'));
+      const ansLetter = letters[q.answerIndex] || String((q.answerIndex || 0) + 1);
+      const ansText = (q.choices || [])[q.answerIndex] || '';
+      tr.appendChild(el('td', 'text-ok', `${ansLetter}: ${ansText}`));
+
+      const act = el('td', 'num');
+      const delBtn = el('button', 'btn btn-danger-outline btn-sm', 'Delete');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', async () => {
+        try {
+          await api(`/api/quizzes/${encodeURIComponent(q._id)}`, { method: 'DELETE' });
+          showToast('Quiz deleted.', 'success');
+          loadQuizzes();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      act.appendChild(delBtn);
+      tr.appendChild(act);
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function loadQuizzes() {
+    try {
+      const data = await api('/api/quizzes');
+      allQuizzes = data.quizzes || [];
+      if (data.skeleton) quizSkeleton = data.skeleton;
+      renderQuizSkeleton();
+      renderQuizStats(data.stats);
+      renderQuizFilter();
+      renderQuizzes();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
   async function loadBans() {
     try {
       const { users, threads } = await api('/api/bans');
@@ -712,10 +852,56 @@
   });
 
   $('ov-refresh-btn').addEventListener('click', loadOverview);
+  $('quiz-refresh-btn').addEventListener('click', loadQuizzes);
+  $('quiz-search').addEventListener('input', renderQuizzes);
   $('eco-refresh-btn').addEventListener('click', loadEconomy);
   $('eco-sort').addEventListener('change', loadEconomy);
   $('cmd-search').addEventListener('input', renderCommands);
   $('log-filter').addEventListener('change', renderLogs);
+
+  $('quiz-copy-skeleton-btn').addEventListener('click', async () => {
+    const text = JSON.stringify(quizSkeleton, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Quiz JSON skeleton copied to clipboard.', 'success');
+    } catch {
+      $('quiz-json-input').value = text;
+      $('quiz-json-input').focus();
+      $('quiz-json-input').select();
+      showToast('Skeleton inserted into the editor (copy manually).', 'info');
+    }
+  });
+
+  $('quiz-file-input').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      $('quiz-json-input').value = text;
+      $('quiz-import-note').textContent = `Loaded ${file.name}. Click Save quizzes to DB.`;
+    } catch {
+      showToast('Could not read JSON file.', 'error');
+    }
+  });
+
+  $('quiz-import-btn').addEventListener('click', async () => {
+    const rawJson = $('quiz-json-input').value.trim();
+    if (!rawJson) {
+      showToast('Paste quiz JSON or upload a .json file first.', 'error');
+      return;
+    }
+    try {
+      const res = await api('/api/quizzes/import', { method: 'POST', body: { rawJson } });
+      const msg = `Saved ${res.inserted} quiz(zes)${res.skipped ? `, skipped ${res.skipped} duplicate(s)` : ''}${res.errors?.length ? `, ${res.errors.length} error(s)` : ''}.`;
+      $('quiz-import-note').textContent = res.errors?.length ? `${msg} First error: ${res.errors[0]}` : msg;
+      showToast(msg, res.inserted > 0 ? 'success' : 'info');
+      if (res.inserted > 0) $('quiz-json-input').value = '';
+      loadQuizzes();
+    } catch (err) {
+      $('quiz-import-note').textContent = err.message;
+      showToast(err.message, 'error');
+    }
+  });
 
   $('reload-cmds-btn').addEventListener('click', async () => {
     try {

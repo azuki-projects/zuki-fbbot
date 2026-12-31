@@ -3,11 +3,33 @@ import BotConfig from '../models/BotConfig.js';
 import User from '../models/User.js';
 import Thread from '../models/Thread.js';
 import CommandLog from '../models/CommandLog.js';
+import Quiz from '../models/Quiz.js';
 import { DEFAULT_CONFIG, ECONOMY_DEFAULTS } from '../data/config.js';
+import { DEFAULT_QUIZZES, QUIZ_DIFFICULTIES } from '../data/quizzes.js';
 import { logger } from './logger.js';
 
 let connected = false;
 let lastError = '';
+
+function normalizeQuestionText(text) {
+  return String(text || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function makeMemoryQuiz(item, idx) {
+  const now = new Date();
+  return {
+    _id: `mem_quiz_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+    question: String(item.question).trim(),
+    normalizedQuestion: normalizeQuestionText(item.question),
+    choices: item.choices.map((c) => String(c).trim()),
+    answerIndex: Number(item.answerIndex),
+    difficulty: QUIZ_DIFFICULTIES.includes(item.difficulty) ? item.difficulty : 'easy',
+    category: String(item.category || 'General').trim() || 'General',
+    type: 'multiple',
+    createdAt: now,
+    updatedAt: now,
+  };
+}
 
 // Fallback volatile store used only when DBURI is missing or unreachable
 const memory = {
@@ -15,6 +37,7 @@ const memory = {
   users: new Map(),
   threads: new Map(),
   commandLogs: [],
+  quizzes: DEFAULT_QUIZZES.map((q, idx) => makeMemoryQuiz(q, idx)),
 };
 
 export async function connectDatabase() {
@@ -45,8 +68,13 @@ export async function connectDatabase() {
       logger.success('database', 'MongoDB reconnected.');
     });
 
-    // Ensure primary bot config exists on startup
+    // Ensure primary bot config and default starter quizzes exist on startup
     await getConfig();
+    const quizCount = await Quiz.countDocuments({});
+    if (quizCount === 0) {
+      await addQuizzes(DEFAULT_QUIZZES);
+      logger.info('database', `Seeded ${DEFAULT_QUIZZES.length} starter quizzes into MongoDB.`);
+    }
     return { connected: true, mode: 'mongodb', error: '' };
   } catch (err) {
     connected = false;
@@ -396,4 +424,211 @@ export async function getRecentCommandLogs(limit = 30) {
     return CommandLog.find({}).sort({ createdAt: -1 }).limit(safeLimit).lean();
   }
   return memory.commandLogs.slice(0, safeLimit);
+}
+
+const ALLOWED_QUIZ_KEYS = new Set(['question', 'choices', 'answerIndex', 'difficulty', 'category']);
+
+function validateQuizEntry(raw, index) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: `Item #${index + 1}: must be a JSON object.` };
+  }
+
+  const keys = Object.keys(raw);
+  const extraKeys = keys.filter((k) => !ALLOWED_QUIZ_KEYS.has(k));
+  if (extraKeys.length > 0) {
+    return { error: `Item #${index + 1}: unexpected key(s): ${extraKeys.join(', ')}. Allowed: question, choices, answerIndex, difficulty, category.` };
+  }
+  const missingKeys = [...ALLOWED_QUIZ_KEYS].filter((k) => !(k in raw));
+  if (missingKeys.length > 0) {
+    return { error: `Item #${index + 1}: missing required key(s): ${missingKeys.join(', ')}.` };
+  }
+
+  if (typeof raw.question !== 'string') {
+    return { error: `Item #${index + 1}: "question" must be a string.` };
+  }
+  const question = raw.question.trim();
+  if (question.length < 3 || question.length > 400) {
+    return { error: `Item #${index + 1}: "question" must be 3–400 characters.` };
+  }
+
+  if (!Array.isArray(raw.choices) || raw.choices.length !== 4) {
+    return { error: `Item #${index + 1}: "choices" must be an array of strictly 4 strings (A, B, C, D).` };
+  }
+  const choices = [];
+  const seenChoices = new Set();
+  for (let cIdx = 0; cIdx < 4; cIdx += 1) {
+    const val = raw.choices[cIdx];
+    if (typeof val !== 'string') {
+      return { error: `Item #${index + 1}: choices[${cIdx}] must be a string.` };
+    }
+    const trimmed = val.trim();
+    if (!trimmed || trimmed.length > 180) {
+      return { error: `Item #${index + 1}: choices[${cIdx}] must be 1–180 characters.` };
+    }
+    const norm = trimmed.toLowerCase();
+    if (seenChoices.has(norm)) {
+      return { error: `Item #${index + 1}: "choices" must be 4 unique strings (duplicate "${trimmed}").` };
+    }
+    seenChoices.add(norm);
+    choices.push(trimmed);
+  }
+
+  if (
+    typeof raw.answerIndex !== 'number' ||
+    !Number.isInteger(raw.answerIndex) ||
+    raw.answerIndex < 0 ||
+    raw.answerIndex > 3
+  ) {
+    return { error: `Item #${index + 1}: "answerIndex" must be an integer 0, 1, 2, or 3 (A=0, B=1, C=2, D=3).` };
+  }
+
+  if (typeof raw.difficulty !== 'string' || !QUIZ_DIFFICULTIES.includes(raw.difficulty.trim().toLowerCase())) {
+    return { error: `Item #${index + 1}: "difficulty" must be one of: ${QUIZ_DIFFICULTIES.join(', ')}.` };
+  }
+  const difficulty = raw.difficulty.trim().toLowerCase();
+
+  if (typeof raw.category !== 'string') {
+    return { error: `Item #${index + 1}: "category" must be a string.` };
+  }
+  const category = raw.category.trim();
+  if (!category || category.length > 40) {
+    return { error: `Item #${index + 1}: "category" must be 1–40 characters.` };
+  }
+
+  return {
+    data: {
+      question,
+      normalizedQuestion: normalizeQuestionText(question),
+      choices,
+      answerIndex: raw.answerIndex,
+      difficulty,
+      category,
+      type: 'multiple',
+    },
+  };
+}
+
+export async function addQuizzes(input) {
+  const list = Array.isArray(input) ? input : [input];
+  if (list.length === 0) {
+    return { inserted: 0, skipped: 0, errors: ['No quizzes provided.'] };
+  }
+  if (list.length > 500) {
+    return { inserted: 0, skipped: 0, errors: ['Maximum 500 quizzes per import.'] };
+  }
+
+  // Strict all-or-nothing validation before saving anything
+  const validated = [];
+  const errors = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const checked = validateQuizEntry(list[i], i);
+    if (checked.error) errors.push(checked.error);
+    else validated.push(checked.data);
+  }
+  if (errors.length > 0) {
+    return { inserted: 0, skipped: 0, errors, stats: await getQuizStats() };
+  }
+
+  let inserted = 0;
+  let skipped = 0;
+
+  if (isMongoReady()) {
+    for (let i = 0; i < validated.length; i += 1) {
+      try {
+        await Quiz.create(validated[i]);
+        inserted += 1;
+      } catch (err) {
+        if (err?.code === 11000) skipped += 1;
+        else errors.push(`Item #${i + 1}: ${err?.message || 'Database error.'}`);
+      }
+    }
+    return { inserted, skipped, errors, stats: await getQuizStats() };
+  }
+
+  const existingKeys = new Set(memory.quizzes.map((q) => q.normalizedQuestion));
+  for (let i = 0; i < validated.length; i += 1) {
+    if (existingKeys.has(validated[i].normalizedQuestion)) {
+      skipped += 1;
+      continue;
+    }
+    existingKeys.add(validated[i].normalizedQuestion);
+    memory.quizzes.unshift(makeMemoryQuiz(validated[i], i));
+    inserted += 1;
+  }
+
+  return { inserted, skipped, errors, stats: await getQuizStats() };
+}
+
+export async function listQuizzes({ difficulty = '', search = '', limit = 300 } = {}) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 300, 1), 1000);
+  const diff = QUIZ_DIFFICULTIES.includes(String(difficulty || '').toLowerCase())
+    ? String(difficulty).toLowerCase()
+    : '';
+  const q = String(search || '').trim().toLowerCase();
+
+  let docs = [];
+  if (isMongoReady()) {
+    const filter = diff ? { difficulty: diff } : {};
+    docs = await Quiz.find(filter).sort({ createdAt: -1 }).limit(safeLimit).lean();
+  } else {
+    docs = memory.quizzes
+      .filter((item) => (!diff || item.difficulty === diff))
+      .map((item) => structuredClone(item));
+  }
+
+  if (q) {
+    docs = docs.filter(
+      (item) =>
+        item.question.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        item.choices.some((c) => c.toLowerCase().includes(q))
+    );
+  }
+  return docs.slice(0, safeLimit);
+}
+
+export async function deleteQuiz(id) {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return false;
+  if (isMongoReady()) {
+    const res = await Quiz.deleteOne({ _id: cleanId });
+    return res.deletedCount > 0;
+  }
+  const idx = memory.quizzes.findIndex((q) => String(q._id) === cleanId);
+  if (idx < 0) return false;
+  memory.quizzes.splice(idx, 1);
+  return true;
+}
+
+export async function getQuizStats() {
+  const stats = { total: 0, easy: 0, medium: 0, hard: 0, extreme: 0 };
+  if (isMongoReady()) {
+    const rows = await Quiz.aggregate([
+      { $group: { _id: '$difficulty', count: { $sum: 1 } } },
+    ]);
+    for (const row of rows) {
+      if (QUIZ_DIFFICULTIES.includes(row._id)) stats[row._id] = row.count;
+      stats.total += row.count;
+    }
+    return stats;
+  }
+
+  for (const item of memory.quizzes) {
+    if (QUIZ_DIFFICULTIES.includes(item.difficulty)) stats[item.difficulty] += 1;
+    stats.total += 1;
+  }
+  return stats;
+}
+
+export async function pickRandomQuiz({ difficulty = '', excludeIds = [] } = {}) {
+  const diff = QUIZ_DIFFICULTIES.includes(String(difficulty || '').toLowerCase())
+    ? String(difficulty).toLowerCase()
+    : '';
+  const excluded = new Set((excludeIds || []).map((id) => String(id)));
+
+  const all = await listQuizzes({ difficulty: diff, limit: 1000 });
+  if (all.length === 0) return null;
+  const fresh = all.filter((q) => !excluded.has(String(q._id)));
+  const pool = fresh.length > 0 ? fresh : all;
+  return pool[Math.floor(Math.random() * pool.length)];
 }

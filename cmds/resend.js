@@ -1,5 +1,6 @@
 import { getOrCreateThread, getOrCreateUser, saveThread, saveUser } from '../utils/db.js';
-import { getThreadInfoSafe, getUserName, getUserRole, isBotSentMessage, sendReply } from '../utils/messenger.js';
+import { getThreadInfoSafe, getUserRole, isBotSentMessage, sendReply } from '../utils/messenger.js';
+import { getStrictUserName, isBotUser, resolveTargetUid } from '../utils/users.js';
 import { buildCard, SYMBOLS } from '../utils/symbols.js';
 import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 import { logger } from '../utils/logger.js';
@@ -68,16 +69,7 @@ export async function handleMessageUnsend({ api, event, botUid }) {
   const sender = await getOrCreateUser(cached.senderID);
   if (sender?.resendOptOut) return;
 
-  let name = sender?.name || '';
-  if (!name || name === 'Messenger User') {
-    const fetched = await getUserName(api, cached.senderID);
-    if (fetched && fetched !== 'Messenger User') {
-      name = fetched;
-      await saveUser(cached.senderID, { name: fetched });
-    } else {
-      name = cached.senderID;
-    }
-  }
+  const name = await getStrictUserName(api, cached.senderID);
 
   const out = `${name} unsents this\n\n${cached.body}`;
   await sendReply(api, out, threadID);
@@ -91,17 +83,6 @@ async function resolveAdminRole(api, event, user, config, userRole) {
     return getUserRole(user.uid, config, info);
   }
   return userRole;
-}
-
-async function resolveDisplayName(api, uid) {
-  const existing = await getOrCreateUser(uid);
-  if (existing?.name && existing.name !== 'Messenger User') return existing.name;
-  const fetched = await getUserName(api, uid);
-  if (fetched && fetched !== 'Messenger User') {
-    await saveUser(uid, { name: fetched });
-    return fetched;
-  }
-  return String(uid);
 }
 
 export default {
@@ -118,12 +99,8 @@ export default {
     const sub = (args[0] || 'status').toLowerCase();
     const arg1 = (args[1] || '').toLowerCase();
     const isEnabled = thread.resendEnabled !== false;
-    const replyTargetUid =
-      event.type === 'message_reply' && event.messageReply?.senderID
-        ? String(event.messageReply.senderID)
-        : '';
-    const mentionIds = Object.keys(event.mentions || {});
-    const targetUid = replyTargetUid || (mentionIds[0] ? String(mentionIds[0]) : '');
+    const resolved = resolveTargetUid({ event, args: args.slice(1), user, allowSelf: false, botUid });
+    const targetUid = resolved.uid;
 
     // Self opt-out / opt-in: resend me [on|off]
     if (sub === 'me' || sub === 'self' || sub === 'mine') {
@@ -149,7 +126,7 @@ export default {
       const nextOptOut = isIgnoreAction || isReplyToggleOff;
       const effectiveTargetUid = targetUid || String(user.uid);
 
-      if (botUid && effectiveTargetUid === String(botUid)) {
+      if (isBotUser(effectiveTargetUid, botUid)) {
         return reply(`${SYMBOLS.info} Bot messages are already excluded from resend.`);
       }
 
@@ -170,7 +147,9 @@ export default {
         );
       }
 
-      const targetName = await resolveDisplayName(api, effectiveTargetUid);
+      const targetName = await getStrictUserName(api, effectiveTargetUid, {
+        mentionName: resolved.mentionName,
+      });
       return reply(
         nextOptOut
           ? `${SYMBOLS.check} ${targetName}'s unsent messages will ${toSansBold('NOT')} be resent.`

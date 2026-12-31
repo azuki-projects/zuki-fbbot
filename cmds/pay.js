@@ -1,5 +1,6 @@
 import { getOrCreateUser, saveUser } from '../utils/db.js';
 import { formatMoney, parseBetAmount } from '../utils/economy.js';
+import { getStrictUserName, resolveTargetUid } from '../utils/users.js';
 import { ECONOMY_DEFAULTS } from '../data/config.js';
 import { ARROWS, buildCard, SYMBOLS, treeList } from '../utils/symbols.js';
 import { toSansBold, toSmallCaps } from '../utils/fonts.js';
@@ -8,21 +9,20 @@ export default {
   meta: {
     name: 'pay',
     aliases: ['send', 'transfer', 'give'],
-    usage: 'pay <@mention | uid> <amount>',
+    usage: 'pay <@mention | uid> <amount> (or reply: pay <amount>)',
     role: 0,
     category: 'Economy',
     cooldown: 5,
     description: 'Transfer coins from your wallet to another Messenger user (2% transfer fee).',
   },
-  async execute({ args, event, user, displayPrefix, reply }) {
-    const mentionId = Object.keys(event.mentions || {})[0];
-    const uidArg = args.find((a) => /^\d{5,25}$/.test(a));
-    const targetId = mentionId || uidArg;
+  async execute({ api, args, event, user, threadInfo, displayPrefix, reply }) {
+    const resolved = resolveTargetUid({ event, args, user, allowSelf: false });
+    const targetId = resolved.uid;
 
     if (!targetId) {
-      return reply(`Usage: ${displayPrefix}pay <@mention | uid> <amount>`);
+      return reply(`Usage: ${displayPrefix}pay <@mention | uid> <amount> (or reply to a user with ${displayPrefix}pay <amount>)`);
     }
-    if (targetId === user.uid) {
+    if (resolved.isSelf) {
       return reply(`${SYMBOLS.cross} You cannot transfer coins to yourself.`);
     }
 
@@ -37,6 +37,10 @@ export default {
     }
 
     const recipient = await getOrCreateUser(targetId);
+    const recipientName = await getStrictUserName(api, targetId, {
+      threadInfo,
+      mentionName: resolved.mentionName,
+    });
     const fee = Math.floor(amount * ECONOMY_DEFAULTS.transferFeeRate);
     const netAmount = amount - fee;
 
@@ -47,7 +51,7 @@ export default {
       buildCard({
         title: `${SYMBOLS.check} ${toSansBold('TRANSFER RECEIPT')}`,
         body: treeList([
-          `${toSmallCaps('to')}: ${recipient.name} (${targetId})`,
+          `${toSmallCaps('to')}: ${recipientName} (${targetId})`,
           `${toSmallCaps('sent')}: ${formatMoney(amount)} ${ARROWS.rightThin} ${toSmallCaps('net')} ${toSansBold(formatMoney(netAmount))}`,
           `${toSmallCaps('fee')} (2%): ${formatMoney(fee)}`,
           `${toSmallCaps('wallet')}: ${formatMoney(wallet - amount)}`,

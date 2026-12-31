@@ -16,7 +16,12 @@ import {
   getOrCreateUser,
   setThreadBan,
   setUserBan,
+  addQuizzes,
+  deleteQuiz,
+  getQuizStats,
+  listQuizzes,
 } from './utils/db.js';
+import { QUIZ_JSON_SKELETON } from './data/quizzes.js';
 import { logger, logBus } from './utils/logger.js';
 import {
   cleanString,
@@ -442,6 +447,67 @@ app.post('/api/threads/:threadID/prefix', requireAuth, async (req, res) => {
     const updated = await saveThread(threadID, { prefixOverride });
     logger.info('thread', `Prefix override for ${threadID} set to "${prefixOverride || 'default'}".`);
     res.json({ ok: true, thread: updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/quizzes', requireAuth, async (req, res) => {
+  try {
+    const difficulty = cleanString(String(req.query.difficulty || ''), 20).toLowerCase();
+    const search = cleanString(String(req.query.search || ''), 80);
+    const [quizzes, stats] = await Promise.all([
+      listQuizzes({ difficulty, search, limit: 300 }),
+      getQuizStats(),
+    ]);
+    res.json({ quizzes, stats, skeleton: QUIZ_JSON_SKELETON });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/quizzes/import', requireAuth, async (req, res) => {
+  try {
+    let parsed = req.body?.quizzes;
+    if (parsed === undefined && typeof req.body?.rawJson === 'string') {
+      const raw = req.body.rawJson.trim();
+      if (!raw) {
+        return res.status(400).json({ error: 'Paste JSON or upload a .json file first.' });
+      }
+      try {
+        parsed = JSON.parse(raw);
+      } catch (parseErr) {
+        return res.status(400).json({ error: `Invalid JSON syntax: ${parseErr.message}` });
+      }
+    } else if (parsed === undefined && req.body && (req.body.question || Array.isArray(req.body))) {
+      parsed = req.body;
+    }
+
+    if (!parsed || typeof parsed !== 'object') {
+      return res.status(400).json({ error: 'Provide a quiz JSON object or an array of quiz objects.' });
+    }
+
+    const result = await addQuizzes(parsed);
+    if (result.errors.length > 0) {
+      return res.status(400).json({ ok: false, ...result, error: result.errors[0] });
+    }
+    if (result.inserted > 0) {
+      logger.success('quiz', `Saved ${result.inserted} quiz(zes) (${result.skipped} duplicate skipped).`);
+    }
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/quizzes/:id', requireAuth, async (req, res) => {
+  try {
+    const id = cleanString(String(req.params.id || ''), 64);
+    if (!id) return res.status(400).json({ error: 'Invalid quiz ID.' });
+    const removed = await deleteQuiz(id);
+    if (!removed) return res.status(404).json({ error: 'Quiz not found.' });
+    logger.info('quiz', `Deleted quiz ${id}.`);
+    res.json({ ok: true, stats: await getQuizStats() });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

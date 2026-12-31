@@ -2,7 +2,59 @@ export { CURRENCY, CURRENCY_NAME, SHOP_ITEMS } from '../data/shop.js';
 export { JOBS } from '../data/jobs.js';
 import { CURRENCY } from '../data/shop.js';
 
-export function formatMoney(amount) {
+// Suffix scale up to Number.MAX_VALUE (~1.79e308)
+const SUFFIXES = [
+  '', 'K', 'M', 'B', 'T',
+  'Qa', 'Qi', 'Sx', 'Sp', 'Oc', 'No',
+  'Dc', 'Ud', 'Dd', 'Td', 'Qad', 'Qid', 'Sxd', 'Spd', 'Ocd', 'Nod',
+  'Vg', 'Uvg', 'Dvg', 'Tvg', 'Qavg', 'Qivg', 'Sxvg', 'Spvg', 'Ocvg', 'Novg',
+  'Tg', 'Utg', 'Dtg', 'Ttg', 'Qatg', 'Qitg', 'Sxtg', 'Sptg', 'Octg', 'Notg',
+  'Qag', 'Uqag', 'Dqag', 'Tqag', 'Qaqag', 'Qiqag', 'Sxqag', 'Spqag', 'Ocqag', 'Noqag',
+  'Qig', 'Uqig', 'Dqig', 'Tqig', 'Qaqig', 'Qiqig', 'Sxqig', 'Spqig', 'Ocqig', 'Noqig',
+  'Sxg', 'Usxg', 'Dsxg', 'Tsxg', 'Qasxg', 'Qisxg', 'Sxsxg', 'Spsxg', 'Ocsxg', 'Nosxg',
+  'Spg', 'Uspg', 'Dspg', 'Tspg', 'Qaspg', 'Qispg', 'Sxspg', 'Spspg', 'Ocspg', 'Nospg',
+  'Ocg', 'Uocg', 'Docg', 'Tocg', 'Qaocg', 'Qiocg', 'Sxocg', 'Spocg', 'Ococg', 'Noocg',
+  'Nog', 'Unog', 'Dnog', 'Tnog', 'Qanog', 'Qinog', 'Sxnog', 'Spnog', 'Ocnog', 'Nonog',
+  'Ce', 'Uce', 'Dce',
+];
+
+const SUFFIX_MULTIPLIERS = Object.create(null);
+for (let i = 1; i < SUFFIXES.length; i += 1) {
+  SUFFIX_MULTIPLIERS[SUFFIXES[i].toLowerCase()] = Math.pow(1000, i);
+}
+
+export function formatCompactNumber(amount, decimals = 2) {
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return '∞';
+  const sign = num < 0 ? '-' : '';
+  const abs = Math.abs(Math.floor(num));
+
+  if (abs < 1000) return `${sign}${abs}`;
+
+  const rawTier = Math.floor(Math.log10(abs) / 3);
+  const tier = Math.min(rawTier, SUFFIXES.length - 1);
+  const scale = Math.pow(1000, tier);
+  let scaled = abs / scale;
+
+  // Handle rounding overflow (e.g., 999.999K -> 1M)
+  let finalTier = tier;
+  if (Number(scaled.toFixed(decimals)) >= 1000 && finalTier < SUFFIXES.length - 1) {
+    finalTier += 1;
+    scaled = abs / Math.pow(1000, finalTier);
+  }
+
+  const formatted = scaled.toFixed(decimals).replace(/\.?0+$/, '');
+  return `${sign}${formatted}${SUFFIXES[finalTier]}`;
+}
+
+export function formatMoney(amount, { compact = true } = {}) {
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return `${CURRENCY}0`;
+  if (!compact) return formatMoneyFull(num);
+  return `${CURRENCY}${formatCompactNumber(num, 2)}`;
+}
+
+export function formatMoneyFull(amount) {
   const value = Math.floor(Number(amount) || 0);
   return `${CURRENCY}${value.toLocaleString('en-US')}`;
 }
@@ -28,7 +80,7 @@ export function addXp(user, amount) {
   return { xp, level, leveledUp, bonus };
 }
 
-export function parseBetAmount(rawInput, walletBalance, maxBet = 500000) {
+export function parseBetAmount(rawInput, walletBalance, maxBet = Number.MAX_SAFE_INTEGER) {
   if (!rawInput) return null;
   const text = String(rawInput).trim().toLowerCase().replace(/[,₱$]/g, '');
   if (!text) return null;
@@ -42,16 +94,15 @@ export function parseBetAmount(rawInput, walletBalance, maxBet = 500000) {
     return val > 0 ? val : null;
   }
 
-  const multiplierMatch = text.match(/^(\d+(?:\.\d+)?)(k|m)?$/);
-  if (!multiplierMatch) return null;
+  const match = text.match(/^(\d+(?:\.\d+)?)([a-z]{1,6})?$/);
+  if (!match) return null;
 
-  const num = parseFloat(multiplierMatch[1]);
-  const suffix = multiplierMatch[2];
-  let total = num;
-  if (suffix === 'k') total *= 1000;
-  if (suffix === 'm') total *= 1_000_000;
+  const num = parseFloat(match[1]);
+  const suffix = match[2] || '';
+  const multiplier = suffix ? SUFFIX_MULTIPLIERS[suffix] : 1;
+  if (!multiplier) return null;
 
-  const intAmount = Math.floor(total);
+  const intAmount = Math.floor(num * multiplier);
   if (!Number.isFinite(intAmount) || intAmount <= 0 || intAmount > maxBet) return null;
   return intAmount;
 }

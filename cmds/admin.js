@@ -1,5 +1,6 @@
 import { getOrCreateUser, saveConfig, saveUser } from '../utils/db.js';
-import { formatMoney } from '../utils/economy.js';
+import { formatMoney, parseBetAmount } from '../utils/economy.js';
+import { getStrictUserName, resolveTargetUid } from '../utils/users.js';
 import { isValidUid } from '../utils/validator.js';
 import { buildCard, SYMBOLS, treeList } from '../utils/symbols.js';
 import { toSansBold } from '../utils/fonts.js';
@@ -14,7 +15,7 @@ export default {
     cooldown: 2,
     description: 'Configure bot prefix, no-prefix mode, auto-nickname, admin UIDs, or adjust player balances.',
   },
-  async execute({ args, config, event, displayPrefix, reply }) {
+  async execute({ api, args, config, event, user, threadInfo, displayPrefix, reply }) {
     const sub = (args[0] || '').toLowerCase();
     const rest = args.slice(1).join(' ').trim();
 
@@ -38,31 +39,34 @@ export default {
     }
 
     if (sub === 'addadmin') {
-      const uid = Object.keys(event.mentions || {})[0] || args[1];
-      if (!isValidUid(uid)) return reply(`${SYMBOLS.cross} Provide a valid numeric Facebook UID.`);
+      const resolved = resolveTargetUid({ event, args: args.slice(1), user, allowSelf: false });
+      const uid = resolved.uid;
+      if (!isValidUid(uid)) return reply(`${SYMBOLS.cross} Provide a valid numeric Facebook UID, mention, or reply.`);
       const admins = [...new Set([...(config.adminUids || []), uid])];
       await saveConfig({ adminUids: admins });
       return reply(`${SYMBOLS.check} Added ${uid} as Bot Admin (${admins.length} total).`);
     }
 
     if (sub === 'rmadmin' || sub === 'removeadmin') {
-      const uid = Object.keys(event.mentions || {})[0] || args[1];
+      const resolved = resolveTargetUid({ event, args: args.slice(1), user, allowSelf: false });
+      const uid = resolved.uid;
       const admins = (config.adminUids || []).filter((id) => id !== uid);
       await saveConfig({ adminUids: admins });
       return reply(`${SYMBOLS.check} Removed ${uid} from Bot Admins (${admins.length} total).`);
     }
 
     if (sub === 'give' || sub === 'take') {
-      const mentionId = Object.keys(event.mentions || {})[0];
-      const uid = mentionId || args[1];
-      const amt = Math.floor(Number(args[args.length - 1]));
-      if (!isValidUid(uid) || !Number.isFinite(amt) || amt <= 0) {
+      const resolved = resolveTargetUid({ event, args: args.slice(1), user, allowSelf: false });
+      const uid = resolved.uid;
+      const amt = parseBetAmount(args[args.length - 1], Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+      if (!isValidUid(uid) || !amt || amt <= 0) {
         return reply(`Usage: ${displayPrefix}admin ${sub} <@mention | uid> <amount>`);
       }
       const target = await getOrCreateUser(uid);
+      const targetName = await getStrictUserName(api, uid, { threadInfo, mentionName: resolved.mentionName });
       const next = sub === 'give' ? Math.floor(target.balance || 0) + amt : Math.max(0, Math.floor(target.balance || 0) - amt);
       await saveUser(uid, { balance: next });
-      return reply(`${SYMBOLS.check} ${sub === 'give' ? 'Added' : 'Removed'} ${formatMoney(amt)} for ${target.name}.\nWallet: ${formatMoney(next)}`);
+      return reply(`${SYMBOLS.check} ${sub === 'give' ? 'Added' : 'Removed'} ${formatMoney(amt)} for ${targetName}.\nWallet: ${formatMoney(next)}`);
     }
 
     return reply(

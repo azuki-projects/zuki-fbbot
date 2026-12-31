@@ -62,6 +62,7 @@
           <button type="button" class="nav-item active" data-view="overview">Overview</button>
           <button type="button" class="nav-item" data-view="setup">Bot Setup</button>
           <button type="button" class="nav-item" data-view="commands">Commands</button>
+          <button type="button" class="nav-item" data-view="quizzes">Quizzes</button>
           <button type="button" class="nav-item" data-view="bans">Ban List</button>
           <button type="button" class="nav-item" data-view="economy">Economy &amp; Groups</button>
           <button type="button" class="nav-item" data-view="console">Live Console</button>
@@ -479,6 +480,97 @@
                   </thead>
                   <tbody id="commands-table-body">
                     <tr><td colspan="7" class="empty-cell">Loading commands...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Quizzes View -->
+          <section id="view-quizzes" class="view">
+            <div class="section-head">
+              <div>
+                <h1 class="page-title">Quiz library</h1>
+                <p class="page-subtitle">
+                  Import single or multiple quizzes as JSON and store them in the database for the quiz command (95% wallet bonus, no lose).
+                </p>
+              </div>
+              <button type="button" id="quiz-refresh-btn" class="btn btn-secondary">Refresh</button>
+            </div>
+
+            <div class="metric-grid quiz-metric-grid">
+              <div class="metric-cell">
+                <div class="metric-label">Total quizzes</div>
+                <div id="quiz-stat-total" class="metric-value tabular">0</div>
+              </div>
+              <div class="metric-cell">
+                <div class="metric-label">Easy</div>
+                <div id="quiz-stat-easy" class="metric-value tabular">0</div>
+              </div>
+              <div class="metric-cell">
+                <div class="metric-label">Medium</div>
+                <div id="quiz-stat-medium" class="metric-value tabular">0</div>
+              </div>
+              <div class="metric-cell">
+                <div class="metric-label">Hard / Extreme</div>
+                <div id="quiz-stat-hard" class="metric-value tabular">0</div>
+              </div>
+            </div>
+
+            <div class="two-col-panels">
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">JSON format (single or array)</h2>
+                  <button type="button" id="quiz-copy-skeleton-btn" class="btn btn-secondary btn-sm">Copy skeleton</button>
+                </div>
+                <pre id="quiz-skeleton-preview" class="code-box mono"></pre>
+                <p class="field-hint quiz-hint">
+                  Strict schema — exact keys only: <code>question</code>, <code>choices</code> (4 unique strings A–D), <code>answerIndex</code> (integer 0–3), <code>difficulty</code> (<code>easy</code>, <code>medium</code>, <code>hard</code>, <code>extreme</code>), and <code>category</code>. Wrap multiple quizzes in <code>[ ... ]</code>. Any invalid item rejects the whole upload.
+                </p>
+              </div>
+
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">Upload or paste quizzes</h2>
+                  <label class="file-btn btn-sm">
+                    Upload .json
+                    <input id="quiz-file-input" type="file" accept=".json,application/json" hidden />
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="quiz-json-input">Quiz JSON payload</label>
+                  <textarea
+                    id="quiz-json-input"
+                    class="mono textarea-lg"
+                    placeholder='[{"question":"...","choices":["A","B","C","D"],"answerIndex":0,"difficulty":"easy","category":"General"}]'
+                  ></textarea>
+                </div>
+                <div class="field-row">
+                  <button type="button" id="quiz-import-btn" class="btn btn-primary">Save quizzes to DB</button>
+                  <span id="quiz-import-note" class="field-hint">Duplicates are skipped automatically.</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="toolbar">
+              <div id="quiz-filter-bar" class="segmented" role="tablist" aria-label="Filter quizzes by difficulty"></div>
+              <input id="quiz-search" type="search" class="search-input" placeholder="Search questions, categories, or choices..." />
+            </div>
+
+            <div class="panel">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Question</th>
+                      <th>Difficulty</th>
+                      <th>Category</th>
+                      <th>Answer</th>
+                      <th class="num">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="quizzes-table-body">
+                    <tr><td colspan="5" class="empty-cell">Loading quizzes...</td></tr>
                   </tbody>
                 </table>
               </div>

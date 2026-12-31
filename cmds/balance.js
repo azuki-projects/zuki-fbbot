@@ -1,5 +1,6 @@
 import { getOrCreateUser, listUsers } from '../utils/db.js';
 import { formatMoney, xpForNextLevel, renderProgressBar } from '../utils/economy.js';
+import { getStrictUserName, resolveTargetUid } from '../utils/users.js';
 import { buildCard, SYMBOLS, treeList } from '../utils/symbols.js';
 import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
@@ -7,16 +8,19 @@ export default {
   meta: {
     name: 'balance',
     aliases: ['bal', 'wallet', 'money', 'coins'],
-    usage: 'balance [@mention | uid]',
+    usage: 'balance [@mention | uid] (or reply to a user)',
     role: 0,
     category: 'Economy',
     cooldown: 3,
     description: 'Check wallet, bank, net worth, global rank, and XP progress card.',
   },
-  async execute({ args, event, user, reply }) {
-    const mentionId = Object.keys(event.mentions || {})[0];
-    const targetId = mentionId || (/^\d{5,25}$/.test(args[0] || '') ? args[0] : user.uid);
-    const target = targetId === user.uid ? user : await getOrCreateUser(targetId);
+  async execute({ api, args, event, user, threadInfo, reply }) {
+    const resolved = resolveTargetUid({ event, args, user, allowSelf: true });
+    const target = resolved.isSelf ? user : await getOrCreateUser(resolved.uid);
+    const displayName = await getStrictUserName(api, target.uid, {
+      threadInfo,
+      mentionName: resolved.mentionName,
+    });
 
     const wallet = Math.floor(target.balance || 0);
     const bank = Math.floor(target.bank || 0);
@@ -31,7 +35,7 @@ export default {
 
     return reply(
       buildCard({
-        title: `${SYMBOLS.money} ${toSansBold('BALANCE')} ${SYMBOLS.smallDot} ${target.name}`,
+        title: `${SYMBOLS.money} ${toSansBold('BALANCE')} ${SYMBOLS.smallDot} ${displayName}`,
         body: treeList([
           `${toSmallCaps('wallet')}: ${toSansBold(formatMoney(wallet))}`,
           `${toSmallCaps('bank')}: ${formatMoney(bank)}`,
