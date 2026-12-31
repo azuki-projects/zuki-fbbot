@@ -1,0 +1,30 @@
+export const EIGHT_BALL_ANSWERS = [
+  'It is certain.',
+  'Without a doubt.',
+  'Yes — definitely.',
+  'Most likely.',
+  'Outlook good.',
+  'Signs point to yes.',
+  'Ask again later.',
+  'Better not tell you now.',
+  'Cannot predict right now.',
+  'Concentrate and ask again.',
+  'Do not count on it.',
+  'My reply is no.',
+  'Outlook not so good.',
+  'Very doubtful.',
+  'Plot twist: maybe.',
+];
+
+export const QUOTES = [
+  { text: 'Small progress every day adds up to big results.', author: 'Anonymous' },
+  { text: 'Code never lies, comments sometimes do.', author: 'Ron Jeffries' },
+  { text: 'Simplicity is the soul of efficiency.', author: 'Austin Freeman' },
+  { text: 'Do what you can, with what you have, where you are.', author: 'Theodore Roosevelt' },
+  { text: 'Consistency beats motivation when motivation sleeps.', author: 'Anonymous' },
+  { text: 'First, solve the problem. Then, write the code.', author: 'John Johnson' },
+  { text: 'Dreams do not work unless you do.', author: 'John C. Maxwell' },
+  { text: 'A smooth sea never made a skilled sailor.', author: 'Franklin D. Roosevelt' },
+  { text: 'Stay curious, build things, break less.', author: 'Anonymous' },
+  { text: 'Your future self is watching what you do today.', author: 'Anonymous' },
+];

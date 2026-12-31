@@ -8,7 +8,36 @@ import { logger } from './logger.js';
  * - api.getUserInfo(id, usePayload = true) -> Promise<UserInfo>
  * - api.getThreadInfo(threadID) -> Promise<ThreadInfo> (group name is info.name)
  * - api.setMessageReaction(reaction, messageID) -> Promise<void>
+ * - api.unsendMessage(messageID) -> Promise<object>
  */
+
+const MAX_BOT_SENT_IDS = 3000;
+const botSentMessageIds = new Set();
+
+export function markBotSentMessage(messageID) {
+  if (!messageID) return;
+  const id = String(messageID);
+  botSentMessageIds.add(id);
+  if (botSentMessageIds.size > MAX_BOT_SENT_IDS) {
+    const oldest = botSentMessageIds.values().next().value;
+    botSentMessageIds.delete(oldest);
+  }
+}
+
+export function isBotSentMessage(messageID) {
+  if (!messageID) return false;
+  return botSentMessageIds.has(String(messageID));
+}
+
+export async function unsendBotMessage(api, messageID) {
+  if (!api || !messageID) throw new Error('Missing message ID to unsend.');
+  if (typeof api.unsendMessage !== 'function') {
+    throw new Error('ws3-fca API instance does not support unsendMessage.');
+  }
+  const cleanId = String(messageID);
+  markBotSentMessage(cleanId);
+  return api.unsendMessage(cleanId);
+}
 
 export async function sendReply(api, message, threadID, replyToMessageID = undefined) {
   if (!api || !threadID) return null;
@@ -18,7 +47,9 @@ export async function sendReply(api, message, threadID, replyToMessageID = undef
   // Use HTTP api.sendMessage first because it returns messageID (needed for interactive replies like blackjack/trivia)
   if (typeof api.sendMessage === 'function') {
     try {
-      return await api.sendMessage(payload, String(threadID), replyId, false);
+      const res = await api.sendMessage(payload, String(threadID), replyId, false);
+      if (res?.messageID) markBotSentMessage(res.messageID);
+      return res;
     } catch (err) {
       logger.warn('messenger', `sendMessage fallback to MQTT: ${err?.message || err}`);
     }

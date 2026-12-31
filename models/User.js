@@ -33,6 +33,7 @@ const userSchema = new mongoose.Schema(
     banReason: { type: String, default: '' },
     bannedAt: { type: Date, default: null },
     bannedBy: { type: String, default: '' },
+    resendOptOut: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

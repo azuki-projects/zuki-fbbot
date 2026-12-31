@@ -4,6 +4,7 @@ import { logger } from '../utils/logger.js';
 import { summarizeAppState } from '../utils/validator.js';
 import { loadCommands, handleMessage, getCommandList } from './commandHandler.js';
 import { handleEvent } from './eventHandler.js';
+import { cacheMessageForResend, handleMessageUnsend } from '../cmds/resend.js';
 
 const require = createRequire(import.meta.url);
 const { login } = require('ws3-fca');
@@ -106,6 +107,7 @@ export async function startBot() {
 
       if (event.type === 'message' || event.type === 'message_reply') {
         state.messagesReceived += 1;
+        cacheMessageForResend(event, botUid);
         await handleMessage({
           api,
           event,
@@ -115,6 +117,9 @@ export async function startBot() {
             else state.commandErrors += 1;
           },
         });
+      } else if (event.type === 'message_unsend') {
+        state.eventsReceived += 1;
+        await handleMessageUnsend({ api, event, botUid });
       } else if (event.type === 'event') {
         state.eventsReceived += 1;
         await handleEvent({ api, event, botUid });

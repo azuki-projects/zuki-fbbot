@@ -8,6 +8,7 @@ const threadSchema = new mongoose.Schema(
     prefixOverride: { type: String, default: '' },
     autoNicknameSet: { type: Boolean, default: false },
     welcomeSent: { type: Boolean, default: false },
+    resendEnabled: { type: Boolean, default: true },
     messageCount: { type: Number, default: 0 },
     lastActive: { type: Date, default: Date.now },
     banned: { type: Boolean, default: false, index: true },

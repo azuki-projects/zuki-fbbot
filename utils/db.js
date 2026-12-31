@@ -150,6 +150,7 @@ function makeDefaultUser(uid, name = 'Messenger User') {
     banReason: '',
     bannedAt: null,
     bannedBy: '',
+    resendOptOut: false,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -256,6 +257,7 @@ export async function getOrCreateThread(threadID, defaults = {}) {
         name: defaults.name || 'Group Chat',
         isGroup: defaults.isGroup !== undefined ? Boolean(defaults.isGroup) : true,
         prefixOverride: '',
+        resendEnabled: true,
         autoNicknameSet: false,
         welcomeSent: false,
         messageCount: 0,
@@ -279,6 +281,7 @@ export async function getOrCreateThread(threadID, defaults = {}) {
       name: defaults.name || 'Group Chat',
       isGroup: defaults.isGroup !== undefined ? Boolean(defaults.isGroup) : true,
       prefixOverride: '',
+      resendEnabled: true,
       autoNicknameSet: false,
       welcomeSent: false,
       messageCount: 0,
