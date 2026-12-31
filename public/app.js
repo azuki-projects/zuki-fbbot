@@ -456,8 +456,26 @@
 
   function renderQuizSkeleton() {
     const preview = $('quiz-skeleton-preview');
-    if (!preview) return;
-    preview.textContent = JSON.stringify(quizSkeleton, null, 2);
+    if (preview) {
+      preview.textContent = JSON.stringify(quizSkeleton, null, 2);
+    }
+    const mcpPreview = $('mcp-config-preview');
+    if (mcpPreview) {
+      mcpPreview.textContent = JSON.stringify(getMcpClientConfig(), null, 2);
+    }
+  }
+
+  function getMcpClientConfig() {
+    return {
+      mcpServers: {
+        'messenger-bot-quiz': {
+          url: `${window.location.origin}/mcp`,
+          headers: {
+            Authorization: 'Bearer <YOUR_MCP_API_KEY>',
+          },
+        },
+      },
+    };
   }
 
   function renderQuizStats(stats) {
@@ -869,6 +887,16 @@
       $('quiz-json-input').focus();
       $('quiz-json-input').select();
       showToast('Skeleton inserted into the editor (copy manually).', 'info');
+    }
+  });
+
+  $('mcp-copy-config-btn').addEventListener('click', async () => {
+    const text = JSON.stringify(getMcpClientConfig(), null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('MCP client config copied to clipboard.', 'success');
+    } catch {
+      showToast('Copy the MCP config manually from the preview box.', 'info');
     }
   });
 

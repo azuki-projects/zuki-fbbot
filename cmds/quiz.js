@@ -1,11 +1,16 @@
 import { getOrCreateUser, pickRandomQuiz, saveUser } from '../utils/db.js';
 import { addXp, formatMoney } from '../utils/economy.js';
 import { QUIZ_DIFFICULTIES } from '../data/quizzes.js';
+import { removeReply as removeReplyById } from '../handlers/commandHandler.js';
 import { ARROWS, buildCard, SYMBOLS } from '../utils/symbols.js';
 import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
 const STRICT_CHOICE_REGEX = /^[abcd]$/i;
+const QUIZ_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
+
+// Active ongoing quiz sessions keyed by bot messageID
+const activeQuizzes = new Map();
 
 function parseStrictChoice(input) {
   const clean = String(input || '').trim();
@@ -21,10 +26,58 @@ function buildQuizCard(quiz, wallet) {
 
   return buildCard({
     title: `${SYMBOLS.spark} ${toSansBold('QUIZ')} ${SYMBOLS.smallDot} ${(quiz.difficulty || 'easy').toUpperCase()}`,
-    subtitle: `${quiz.category || 'General'} ${SYMBOLS.smallDot} Reward: +95% wallet (${formatMoney(previewBonus)}) ${SYMBOLS.smallDot} No lose`,
+    subtitle: `${quiz.category || 'General'} ${SYMBOLS.smallDot} +95% wallet (${formatMoney(previewBonus)}) ${SYMBOLS.smallDot} 2m timer ${SYMBOLS.smallDot} No lose`,
     body: [quiz.question, '', ...choiceLines],
-    footer: 'Reply to this message with A, B, C, or D',
+    footer: 'Anyone can reply: A, B, C, or D (2 min limit)',
   });
+}
+
+function startQuizTimer({ messageID, quiz, difficulty, askedIds, replyNew }) {
+  const state = {
+    resolved: false,
+    expiresAt: Date.now() + QUIZ_TIMEOUT_MS,
+    timer: null,
+  };
+
+  state.timer = setTimeout(async () => {
+    if (state.resolved) return;
+    state.resolved = true;
+    activeQuizzes.delete(messageID);
+    removeReplyById(messageID);
+
+    const correctIndex = Number(quiz.answerIndex);
+    const correctLetter = LETTERS[correctIndex];
+    const correctText = quiz.choices[correctIndex];
+
+    try {
+      await replyNew(
+        buildCard({
+          title: `${SYMBOLS.cooldown} ${toSansBold("TIME'S UP!")}`,
+          subtitle: `2 minutes elapsed ${SYMBOLS.smallDot} No one answered`,
+          body: [
+            quiz.question,
+            `${toSmallCaps('answer')} ${ARROWS.rightThin} ${toSansBold(`${correctLetter}: ${correctText}`)}`,
+          ],
+          footer: `Start a new quiz anytime with quiz${difficulty ? ` ${difficulty}` : ''}`,
+        })
+      );
+    } catch {
+      // Non-fatal if thread is unavailable
+    }
+  }, QUIZ_TIMEOUT_MS);
+
+  state.timer.unref?.();
+  activeQuizzes.set(messageID, state);
+  return { state, askedIds };
+}
+
+function stopQuizTimer(messageID) {
+  const state = activeQuizzes.get(messageID);
+  if (state) {
+    state.resolved = true;
+    if (state.timer) clearTimeout(state.timer);
+    activeQuizzes.delete(messageID);
+  }
 }
 
 export default {
@@ -35,9 +88,9 @@ export default {
     role: 0,
     category: 'Games',
     cooldown: 3,
-    description: 'Answer a multiple-choice (A/B/C/D) quiz from the database. Correct answers add 95% of your current wallet with no loss.',
+    description: 'Multiple-choice (A/B/C/D) quiz from the database with a 2-minute timer. Anyone can answer; correct answers add 95% of their wallet with no loss.',
   },
-  async execute({ args, user, displayPrefix, reply, registerReply }) {
+  async execute({ api, event, args, user, displayPrefix, reply, registerReply }) {
     if (args.length > 1) {
       return reply(`${SYMBOLS.warn} Usage: ${displayPrefix}quiz [easy|medium|hard|extreme|any]`);
     }
@@ -58,30 +111,39 @@ export default {
     if (!quiz) {
       return reply(
         difficulty
-          ? `${SYMBOLS.warn} No "${difficulty}" quizzes saved yet. Add some in the web dashboard Quizzes tab.`
-          : `${SYMBOLS.warn} No quizzes saved yet. Add some in the web dashboard Quizzes tab.`
+          ? `${SYMBOLS.warn} No "${difficulty}" quizzes saved yet. Add some in the web dashboard Quizzes tab or via MCP.`
+          : `${SYMBOLS.warn} No quizzes saved yet. Add some in the web dashboard Quizzes tab or via MCP.`
       );
     }
 
     const wallet = Math.floor(user.balance || 0);
     const sent = await reply(buildQuizCard(quiz, wallet));
     if (sent?.messageID) {
+      const askedIds = [String(quiz._id)];
+      const { state } = startQuizTimer({
+        messageID: sent.messageID,
+        quiz,
+        difficulty,
+        askedIds,
+        replyNew: (msg) =>
+          api.sendMessage ? api.sendMessage({ body: msg }, String(event.threadID)) : reply(msg),
+      });
+
       registerReply(sent.messageID, {
         commandName: 'quiz',
-        ownerUid: user.uid,
         phase: 'answer',
         quiz,
         difficulty,
-        askedIds: [String(quiz._id)],
+        askedIds,
+        quizMessageID: sent.messageID,
+        expiresAt: state.expiresAt,
       });
     }
   },
-  async onReply({ body, session, user, reply, registerReply, removeReply }) {
-    if (String(user.uid) !== String(session.ownerUid)) return false;
-
+  async onReply({ api, event, body, session, user, reply, registerReply, removeReply }) {
     const clean = body.trim().toLowerCase();
 
-    // After finishing a quiz, allow replying "next" for another question
+    // After a quiz finishes, allow anyone to reply "next" or "again"
     if (session.phase === 'done') {
       if (!['next', 'again'].includes(clean)) return false;
       const nextQuiz = await pickRandomQuiz({
@@ -97,13 +159,24 @@ export default {
       const wallet = Math.floor(freshUser.balance || 0);
       const sent = await reply(buildQuizCard(nextQuiz, wallet));
       if (sent?.messageID) {
+        const askedIds = [...(session.askedIds || []).slice(-20), String(nextQuiz._id)];
+        const { state } = startQuizTimer({
+          messageID: sent.messageID,
+          quiz: nextQuiz,
+          difficulty: session.difficulty,
+          askedIds,
+          replyNew: (msg) =>
+            api.sendMessage ? api.sendMessage({ body: msg }, String(event.threadID)) : reply(msg),
+        });
+
         registerReply(sent.messageID, {
           commandName: 'quiz',
-          ownerUid: user.uid,
           phase: 'answer',
           quiz: nextQuiz,
           difficulty: session.difficulty,
-          askedIds: [...(session.askedIds || []).slice(-20), String(nextQuiz._id)],
+          askedIds,
+          quizMessageID: sent.messageID,
+          expiresAt: state.expiresAt,
         });
       }
       return true;
@@ -118,6 +191,23 @@ export default {
       return false;
     }
 
+    // Reject atomically if expired or already answered by someone else
+    const msgId = session.quizMessageID;
+    const state = msgId ? activeQuizzes.get(msgId) : null;
+    if (session.expiresAt && Date.now() > session.expiresAt) {
+      if (msgId) stopQuizTimer(msgId);
+      session.resolved = true;
+      removeReply?.();
+      return false;
+    }
+    if (session.resolved || (msgId && (!state || state.resolved))) {
+      removeReply?.();
+      return false;
+    }
+
+    // Lock quiz synchronously BEFORE any async DB awaits so two people replying at once can't both claim it
+    session.resolved = true;
+    if (msgId) stopQuizTimer(msgId);
     removeReply?.();
 
     const freshUser = await getOrCreateUser(user.uid);
@@ -126,6 +216,7 @@ export default {
     const correctLetter = LETTERS[correctIndex];
     const correctText = quiz.choices[correctIndex];
     const isCorrect = chosenIndex === correctIndex;
+    const playerName = freshUser.name && freshUser.name !== 'Messenger User' ? freshUser.name : user.uid;
 
     let lines = [];
 
@@ -143,6 +234,7 @@ export default {
       });
 
       lines = [
+        `${SYMBOLS.user} ${playerName}`,
         `${SYMBOLS.check} ${toSansBold('CORRECT!')} (${correctLetter}: ${correctText})`,
         `${toSmallCaps('reward')} ${ARROWS.rightThin} +${toSansBold(formatMoney(bonus))} (95% of wallet)`,
         `${toSmallCaps('wallet')} ${ARROWS.rightThin} ${formatMoney(nextWallet)}`,
@@ -152,6 +244,7 @@ export default {
       }
     } else {
       lines = [
+        `${SYMBOLS.user} ${playerName}`,
         `${SYMBOLS.cross} ${toSansBold('WRONG')} — No coins lost!`,
         `${toSmallCaps('answer')} ${ARROWS.rightThin} ${correctLetter}: ${correctText}`,
         `${toSmallCaps('wallet')} ${ARROWS.rightThin} ${formatMoney(wallet)}`,
@@ -169,7 +262,6 @@ export default {
     if (sent?.messageID) {
       registerReply(sent.messageID, {
         commandName: 'quiz',
-        ownerUid: user.uid,
         phase: 'done',
         difficulty: session.difficulty,
         askedIds,

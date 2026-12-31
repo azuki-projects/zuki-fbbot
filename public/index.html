@@ -552,6 +552,17 @@
               </div>
             </div>
 
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">AI MCP Server</h2>
+                <button type="button" id="mcp-copy-config-btn" class="btn btn-secondary btn-sm">Copy MCP config</button>
+              </div>
+              <pre id="mcp-config-preview" class="code-box mono"></pre>
+              <p class="field-hint quiz-hint">
+                Connect any MCP-compatible AI client via HTTP (<code>/mcp</code>) or stdio (<code>node mcp/stdio.js</code>). Set <code>MCP_API_KEY</code> in your server environment for external Bearer auth. Tools: <code>get_quiz_schema</code>, <code>add_quizzes</code>, <code>list_quizzes</code>, <code>get_quiz_stats</code>, <code>delete_quiz</code>.
+              </p>
+            </div>
+
             <div class="toolbar">
               <div id="quiz-filter-bar" class="segmented" role="tablist" aria-label="Filter quizzes by difficulty"></div>
               <input id="quiz-search" type="search" class="search-input" placeholder="Search questions, categories, or choices..." />

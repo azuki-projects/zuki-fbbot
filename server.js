@@ -22,6 +22,7 @@ import {
   listQuizzes,
 } from './utils/db.js';
 import { QUIZ_JSON_SKELETON } from './data/quizzes.js';
+import { handleMcpJsonRpc, MCP_SERVER_INFO, MCP_TOOLS } from './mcp/quizTools.js';
 import { logger, logBus } from './utils/logger.js';
 import {
   cleanString,
@@ -114,6 +115,25 @@ function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Authentication required.' });
   }
   next();
+}
+
+function requireMcpAuth(req, res, next) {
+  const token = extractBearer(req);
+  if (!token) {
+    return res.status(401).json({ error: 'MCP Bearer token required.' });
+  }
+  const envKey = (process.env.MCP_API_KEY || '').trim();
+  if (envKey) {
+    const a = Buffer.from(token, 'utf8');
+    const b = Buffer.from(envKey, 'utf8');
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return next();
+    }
+  }
+  if (verifySessionToken(token)) {
+    return next();
+  }
+  return res.status(401).json({ error: 'Invalid MCP Bearer token.' });
 }
 
 // Salted scrypt hash for dashboard admin passcode (no env var required)
@@ -510,6 +530,40 @@ app.delete('/api/quizzes/:id', requireAuth, async (req, res) => {
     res.json({ ok: true, stats: await getQuizStats() });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// MCP JSON-RPC 2.0 endpoint for AI quiz management
+app.get('/mcp', requireMcpAuth, (req, res) => {
+  res.json({
+    server: MCP_SERVER_INFO,
+    transport: 'streamable-http',
+    endpoint: '/mcp',
+    tools: MCP_TOOLS.map((t) => ({ name: t.name, description: t.description })),
+  });
+});
+
+app.post('/mcp', requireMcpAuth, async (req, res) => {
+  try {
+    if (Array.isArray(req.body)) {
+      const responses = [];
+      for (const item of req.body) {
+        const result = await handleMcpJsonRpc(item);
+        if (result !== null) responses.push(result);
+      }
+      return res.json(responses);
+    }
+    const response = await handleMcpJsonRpc(req.body);
+    if (response === null) {
+      return res.status(202).end();
+    }
+    res.json(response);
+  } catch (err) {
+    res.status(500).json({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32603, message: err?.message || 'Internal MCP error.' },
+    });
   }
 });
 
