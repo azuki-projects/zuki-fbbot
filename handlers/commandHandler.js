@@ -9,7 +9,7 @@ import {
   saveThread,
   recordCommandLog,
 } from '../utils/db.js';
-import { checkCooldown, applyCooldown } from '../utils/cooldown.js';
+import { tryConsumeCooldown, refundCooldown } from '../utils/cooldown.js';
 import { sendReply, getUserName, getThreadInfoSafe, getUserRole, roleLabel, react } from '../utils/messenger.js';
 import { SYMBOLS } from '../utils/symbols.js';
 import { logger } from '../utils/logger.js';
@@ -17,6 +17,18 @@ import { logger } from '../utils/logger.js';
 const commands = new Map();
 const aliases = new Map();
 const replyHandlers = new Map();
+const seenMessageIds = new Set();
+
+function markMessageSeen(messageID) {
+  if (!messageID) return true;
+  if (seenMessageIds.has(messageID)) return false;
+  seenMessageIds.add(messageID);
+  if (seenMessageIds.size > 2000) {
+    const oldest = seenMessageIds.values().next().value;
+    seenMessageIds.delete(oldest);
+  }
+  return true;
+}
 
 const REQUIRED_META = ['name', 'usage', 'role', 'category', 'cooldown', 'description'];
 
@@ -129,15 +141,12 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
   const rawBody = event.body.trim();
 
   if (!senderID || !threadID || !rawBody) return;
+  if (!markMessageSeen(messageID)) return;
 
   const config = await getConfig();
   if (!config.selfListen && botUid && senderID === String(botUid)) return;
 
-  const thread = await getOrCreateThread(threadID, { isGroup: Boolean(event.isGroup) });
-  await saveThread(threadID, {
-    messageCount: (thread.messageCount || 0) + 1,
-    lastActive: new Date(),
-  });
+  const isBotAdmin = Array.isArray(config.adminUids) && config.adminUids.includes(senderID);
 
   // Handle interactive message replies (e.g., leaderboard, help, shop, blackjack, trivia)
   if (event.type === 'message_reply' && event.messageReply?.messageID) {
@@ -145,13 +154,37 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
     if (session) {
       const targetCmd = getCommand(session.commandName);
       if (targetCmd?.onReply) {
+        // Atomic cooldown check BEFORE any async awaits so reply-spamming reacts with ⏳ and never replies
+        const replyCdKey = `reply:${targetCmd.meta.name}`;
+        const replyCdSeconds = Math.max(1, targetCmd.meta.cooldown || 2);
+        const cdCheck = tryConsumeCooldown(replyCdKey, senderID, replyCdSeconds);
+        if (!cdCheck.allowed) {
+          react(api, SYMBOLS.cooldown, messageID);
+          await recordCommandLog({
+            command: `${targetCmd.meta.name}:reply`,
+            senderID,
+            senderName: '',
+            threadID,
+            args: rawBody.split(/\s+/).slice(0, 6),
+            status: 'cooldown',
+            detail: `${cdCheck.remaining}s remaining`,
+          });
+          return;
+        }
+
+        const thread = await getOrCreateThread(threadID, { isGroup: Boolean(event.isGroup) });
         const sender = await getOrCreateUser(senderID);
-        if (sender.banned && !config.adminUids.includes(senderID)) return;
+        if (sender.banned && !isBotAdmin) {
+          refundCooldown(replyCdKey, senderID);
+          return;
+        }
+
         const effectiveReplyPrefix =
           thread.prefixOverride && thread.prefixOverride.trim()
             ? thread.prefixOverride.trim()
             : config.prefix || '';
         const displayPrefix = config.noPrefix ? '' : effectiveReplyPrefix || config.prefix || '!';
+
         try {
           const handled = await targetCmd.onReply({
             api,
@@ -169,8 +202,16 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
             registerReply,
             removeReply: () => removeReply(event.messageReply.messageID),
           });
-          // If the command returned false, treat it as an unrelated reply and keep listening normally
-          if (handled !== false) return;
+          // If unrelated reply text, refund cooldown and continue normal command parsing
+          if (handled === false) {
+            refundCooldown(replyCdKey, senderID);
+          } else {
+            await saveThread(threadID, {
+              messageCount: (thread.messageCount || 0) + 1,
+              lastActive: new Date(),
+            });
+            return;
+          }
         } catch (err) {
           logger.error('reply', `${session.commandName}: ${err.message}`);
           await sendReply(api, `Error handling reply: ${err.message}`, threadID, messageID);
@@ -179,6 +220,12 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
       }
     }
   }
+
+  const thread = await getOrCreateThread(threadID, { isGroup: Boolean(event.isGroup) });
+  await saveThread(threadID, {
+    messageCount: (thread.messageCount || 0) + 1,
+    lastActive: new Date(),
+  });
 
   const effectivePrefix =
     thread.prefixOverride && thread.prefixOverride.trim()
@@ -207,6 +254,22 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
   const cmd = getCommand(invoked);
   if (!cmd) return;
 
+  // Atomic cooldown check BEFORE any async DB/API awaits so rapid spam ALWAYS reacts with ⏳ and never double-replies
+  const cd = tryConsumeCooldown(cmd.meta.name, senderID, cmd.meta.cooldown);
+  if (!cd.allowed) {
+    react(api, SYMBOLS.cooldown, messageID);
+    await recordCommandLog({
+      command: cmd.meta.name,
+      senderID,
+      senderName: '',
+      threadID,
+      args: parts,
+      status: 'cooldown',
+      detail: `${cd.remaining}s remaining`,
+    });
+    return;
+  }
+
   // Fetch user profile lazily
   let sender = await getOrCreateUser(senderID);
   if (!sender.name || sender.name === 'Messenger User') {
@@ -215,8 +278,6 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
       sender = await saveUser(senderID, { name: resolvedName });
     }
   }
-
-  const isBotAdmin = Array.isArray(config.adminUids) && config.adminUids.includes(senderID);
 
   // Enforce user ban
   if (sender.banned && !isBotAdmin) {
@@ -259,6 +320,7 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
   }
   const userRole = getUserRole(senderID, config, threadInfo);
   if (userRole < cmd.meta.role) {
+    refundCooldown(cmd.meta.name, senderID);
     await recordCommandLog({
       command: cmd.meta.name,
       senderID,
@@ -275,26 +337,6 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
       messageID
     );
     return;
-  }
-
-  // Enforce cooldown (Bot Admins bypass cooldown)
-  if (!isBotAdmin) {
-    const cd = checkCooldown(cmd.meta.name, senderID, cmd.meta.cooldown);
-    if (!cd.allowed) {
-      await recordCommandLog({
-        command: cmd.meta.name,
-        senderID,
-        senderName: sender.name,
-        threadID,
-        args: parts,
-        status: 'cooldown',
-        detail: `${cd.remaining}s remaining`,
-      });
-      // React with cooldown emoji silently instead of spamming chat
-      react(api, SYMBOLS.cooldown, messageID);
-      return;
-    }
-    applyCooldown(cmd.meta.name, senderID, cmd.meta.cooldown);
   }
 
   const reply = (msg) => sendReply(api, msg, threadID, messageID);
