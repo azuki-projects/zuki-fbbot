@@ -26,7 +26,10 @@
     <!-- Auth Gate -->
     <div id="auth-screen" class="auth-screen hidden">
       <div class="auth-card">
-        <div class="auth-brand">Messenger Bot Console</div>
+        <div class="auth-brand-row">
+          <span class="auth-brand">Messenger Bot Console</span>
+          <span id="auth-version" class="auth-version mono">v1.0.0</span>
+        </div>
         <h1 id="auth-title" class="auth-title">Sign in</h1>
         <p id="auth-subtitle" class="auth-subtitle">
           Enter your admin passcode to manage your bot session, AppState, and ban list.
@@ -62,6 +65,7 @@
           <button type="button" class="nav-item active" data-view="overview">Overview</button>
           <button type="button" class="nav-item" data-view="setup">Bot Setup</button>
           <button type="button" class="nav-item" data-view="commands">Commands</button>
+          <button type="button" class="nav-item" data-view="events">Events</button>
           <button type="button" class="nav-item" data-view="quizzes">Quizzes</button>
           <button type="button" class="nav-item" data-view="songtest">Song Test</button>
           <button type="button" class="nav-item" data-view="bans">Ban List</button>
@@ -643,6 +647,131 @@
                   </thead>
                   <tbody id="song-results-body">
                     <tr><td colspan="4" class="empty-cell">Search for a song to test audio lookup and playback.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Events View -->
+          <section id="view-events" class="view">
+            <div class="section-head">
+              <div>
+                <h1 class="page-title">Events &amp; group protections</h1>
+                <p class="page-subtitle">
+                  Customize automatic welcome, leave, and removal messages with member names, and inspect per-GC anti-leave and anti-change-nickname locks.
+                </p>
+              </div>
+              <div class="section-actions">
+                <button type="button" id="events-save-top-btn" class="btn btn-primary">Save event messages</button>
+              </div>
+            </div>
+
+            <form id="events-form" class="form-stack">
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">Auto welcome new members</h2>
+                </div>
+                <div class="check-row">
+                  <input id="ev-welcome-enabled" type="checkbox" />
+                  <label for="ev-welcome-enabled">Send welcome message when new members join a group chat</label>
+                </div>
+                <div class="field">
+                  <label for="ev-welcome-msg">Member welcome template</label>
+                  <textarea
+                    id="ev-welcome-msg"
+                    class="textarea-sm"
+                    maxlength="500"
+                    placeholder="Welcome to {group}, {names}! Use {prefix}help to see commands and games."
+                  ></textarea>
+                  <span class="field-hint">Placeholders: {names}, {name}, {group}, {prefix}, {botName}, {count}.</span>
+                </div>
+                <div class="event-preview-box">
+                  <div class="event-preview-label">Preview</div>
+                  <div id="ev-welcome-preview" class="event-preview-text"></div>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">Auto leave &amp; removal messages</h2>
+                </div>
+                <div class="check-row">
+                  <input id="ev-leave-enabled" type="checkbox" />
+                  <label for="ev-leave-enabled">Send message when someone leaves or is removed from a group chat</label>
+                </div>
+                <div class="two-col">
+                  <div class="field">
+                    <label for="ev-leave-msg">Member left template</label>
+                    <textarea
+                      id="ev-leave-msg"
+                      class="textarea-sm"
+                      maxlength="500"
+                      placeholder="{name} left {group}."
+                    ></textarea>
+                    <span class="field-hint">Skipped automatically if anti-leave adds the user back.</span>
+                  </div>
+                  <div class="field">
+                    <label for="ev-kick-msg">Member removed template</label>
+                    <textarea
+                      id="ev-kick-msg"
+                      class="textarea-sm"
+                      maxlength="500"
+                      placeholder="{name} was removed from {group} by {actor}."
+                    ></textarea>
+                    <span class="field-hint">Placeholders: {name}, {actor}, {group}, {prefix}, {botName}.</span>
+                  </div>
+                </div>
+                <div class="event-preview-grid">
+                  <div class="event-preview-box">
+                    <div class="event-preview-label">Leave preview</div>
+                    <div id="ev-leave-preview" class="event-preview-text"></div>
+                  </div>
+                  <div class="event-preview-box">
+                    <div class="event-preview-label">Removed preview</div>
+                    <div id="ev-kick-preview" class="event-preview-text"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">Bot joined GC message</h2>
+                </div>
+                <div class="field">
+                  <label for="ev-bot-welcome-msg">Greeting when the bot itself is added to a group chat</label>
+                  <textarea
+                    id="ev-bot-welcome-msg"
+                    class="textarea-sm"
+                    maxlength="500"
+                    placeholder="Thank you for adding me to this group chat! Type {prefix}help to browse commands and economy games."
+                  ></textarea>
+                  <span class="field-hint">Placeholders: {prefix}, {group}, {botName}, {nickname}.</span>
+                </div>
+              </div>
+
+              <div class="form-footer">
+                <button type="submit" class="btn btn-primary">Save event messages</button>
+              </div>
+            </form>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">Per-GC protections</h2>
+                <span id="events-threads-count" class="panel-meta tabular">0</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Group chat</th>
+                      <th>Anti-leave</th>
+                      <th>Anti-nick</th>
+                      <th class="num">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="events-threads-body">
+                    <tr><td colspan="4" class="empty-cell">No group chats recorded yet.</td></tr>
                   </tbody>
                 </table>
               </div>

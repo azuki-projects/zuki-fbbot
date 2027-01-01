@@ -5,10 +5,17 @@ export const DEFAULT_CONFIG = {
   botNickname: '[ ! ] Mint Bot',
   welcomeMessage:
     'Thank you for adding me to this group chat! Type {prefix}help to explore commands and economy games.',
+  memberWelcomeEnabled: true,
+  memberWelcomeMessage:
+    'Welcome to {group}, {names}! Use {prefix}help to see commands and games.',
+  memberLeaveEnabled: true,
+  memberLeaveMessage: '{name} left {group}.',
+  memberKickMessage: '{name} was removed from {group} by {actor}.',
   prefix: '!',
   noPrefix: false,
   adminUids: [],
   autoStart: true,
+  desiredRunning: false,
   online: true,
   forceLogin: true,
   updatePresence: true,

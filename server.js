@@ -45,6 +45,16 @@ import {
 import { getCommandList, loadCommands } from './handlers/commandHandler.js';
 import { getBotApi, getBotStatus, restartBot, startBot, stopBot } from './handlers/botManager.js';
 
+let BOT_VERSION = '1.0.0';
+try {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
+  if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
+    BOT_VERSION = pkg.version.trim();
+  }
+} catch {
+  // Fallback to default version
+}
+
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 app.disable('x-powered-by');
@@ -138,10 +148,17 @@ function sanitizeConfigForClient(config) {
     botName: config.botName || 'Mint Bot',
     botNickname: config.botNickname || '[ ! ] Mint Bot',
     welcomeMessage: config.welcomeMessage || '',
+    memberWelcomeEnabled: config.memberWelcomeEnabled !== false,
+    memberWelcomeMessage:
+      config.memberWelcomeMessage || 'Welcome to {group}, {names}! Use {prefix}help to see commands and games.',
+    memberLeaveEnabled: config.memberLeaveEnabled !== false,
+    memberLeaveMessage: config.memberLeaveMessage || '{name} left {group}.',
+    memberKickMessage: config.memberKickMessage || '{name} was removed from {group} by {actor}.',
     prefix: config.prefix ?? '!',
     noPrefix: Boolean(config.noPrefix),
     adminUids: Array.isArray(config.adminUids) ? config.adminUids : [],
     autoStart: Boolean(config.autoStart),
+    desiredRunning: Boolean(config.desiredRunning),
     online: Boolean(config.online),
     forceLogin: Boolean(config.forceLogin),
     updatePresence: Boolean(config.updatePresence),
@@ -164,7 +181,12 @@ function sanitizeConfigForClient(config) {
 app.get('/api/auth/state', (req, res) => {
   const token = extractBearer(req);
   const authenticated = verifySessionToken(token);
-  res.json({ mode: 'login', authenticated, dbMode: getDatabaseStatus().mode });
+  res.json({
+    mode: 'login',
+    authenticated,
+    dbMode: getDatabaseStatus().mode,
+    botVersion: BOT_VERSION,
+  });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -275,11 +297,22 @@ app.post('/api/config', requireAuth, async (req, res) => {
     if (typeof body.welcomeMessage === 'string') {
       patch.welcomeMessage = cleanString(body.welcomeMessage, 500);
     }
+    if (typeof body.memberWelcomeMessage === 'string') {
+      patch.memberWelcomeMessage = cleanString(body.memberWelcomeMessage, 500);
+    }
+    if (typeof body.memberLeaveMessage === 'string') {
+      patch.memberLeaveMessage = cleanString(body.memberLeaveMessage, 500);
+    }
+    if (typeof body.memberKickMessage === 'string') {
+      patch.memberKickMessage = cleanString(body.memberKickMessage, 500);
+    }
     if (typeof body.prefix === 'string') {
       patch.prefix = cleanString(body.prefix, 6);
     }
     const booleanOptions = [
       'noPrefix',
+      'memberWelcomeEnabled',
+      'memberLeaveEnabled',
       'autoStart',
       'online',
       'forceLogin',
@@ -321,7 +354,7 @@ app.post('/api/config', requireAuth, async (req, res) => {
 app.delete('/api/config/appstate', requireAuth, async (req, res) => {
   try {
     await stopBot();
-    const updated = await saveConfig({ appState: [], botUid: '' });
+    const updated = await saveConfig({ appState: [], botUid: '', desiredRunning: false });
     logger.warn('config', 'Saved AppState cleared.');
     res.json({ ok: true, config: sanitizeConfigForClient(updated) });
   } catch (err) {
@@ -331,16 +364,26 @@ app.delete('/api/config/appstate', requireAuth, async (req, res) => {
 
 app.post('/api/bot/start', requireAuth, async (req, res) => {
   const result = await startBot();
+  if (result.ok) {
+    await saveConfig({ desiredRunning: true });
+    logger.info('startup', 'Saved bot state as RUNNING in database.');
+  }
   res.status(result.ok ? 200 : 400).json(result);
 });
 
 app.post('/api/bot/stop', requireAuth, async (req, res) => {
   const result = await stopBot();
+  await saveConfig({ desiredRunning: false });
+  logger.info('startup', 'Saved bot state as STOPPED in database (will not auto-start on redeploy).');
   res.json(result);
 });
 
 app.post('/api/bot/restart', requireAuth, async (req, res) => {
   const result = await restartBot();
+  if (result.ok) {
+    await saveConfig({ desiredRunning: true });
+    logger.info('startup', 'Saved bot state as RUNNING in database.');
+  }
   res.status(result.ok ? 200 : 400).json(result);
 });
 
@@ -457,6 +500,29 @@ app.post('/api/threads/:threadID/prefix', requireAuth, async (req, res) => {
     const prefixOverride = cleanString(req.body?.prefixOverride || '', 6);
     const updated = await saveThread(threadID, { prefixOverride });
     logger.info('thread', `Prefix override for ${threadID} set to "${prefixOverride || 'default'}".`);
+    res.json({ ok: true, thread: updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/threads/:threadID/protections', requireAuth, async (req, res) => {
+  try {
+    const threadID = cleanString(req.params.threadID, 30);
+    if (!isValidUid(threadID)) return res.status(400).json({ error: 'Invalid Thread ID.' });
+    const patch = {};
+    if (typeof req.body?.antiLeaveEnabled === 'boolean') {
+      patch.antiLeaveEnabled = req.body.antiLeaveEnabled;
+    }
+    if (req.body?.antiNickEnabled === false) {
+      patch.antiNickEnabled = false;
+      patch.lockedNicknames = {};
+    }
+    if (Object.keys(patch).length === 0) {
+      return res.status(400).json({ error: 'No valid protection update provided.' });
+    }
+    const updated = await saveThread(threadID, patch);
+    logger.info('thread', `Updated protections for ${threadID}: ${JSON.stringify(patch)}`);
     res.json({ ok: true, thread: updated });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -660,9 +726,19 @@ async function bootstrap() {
   await loadCommands();
 
   const config = await getConfig();
-  if (config.autoStart && Array.isArray(config.appState) && config.appState.length > 0) {
-    logger.info('startup', 'Saved AppState detected with Auto-Start enabled. Connecting ws3-fca...');
+  if (
+    config.autoStart &&
+    config.desiredRunning === true &&
+    Array.isArray(config.appState) &&
+    config.appState.length > 0
+  ) {
+    logger.info('startup', 'Saved AppState detected with bot state RUNNING. Connecting ws3-fca...');
     startBot().catch((err) => logger.error('startup', err?.message || String(err)));
+  } else if (Array.isArray(config.appState) && config.appState.length > 0) {
+    logger.info(
+      'startup',
+      `Skipping auto-start (autoStart=${Boolean(config.autoStart)}, desiredRunning=${Boolean(config.desiredRunning)}).`
+    );
   }
 
   app.listen(PORT, '0.0.0.0', () => {

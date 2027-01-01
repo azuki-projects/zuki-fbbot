@@ -25,6 +25,7 @@
     overview: 'Overview',
     setup: 'Bot Setup',
     commands: 'Commands',
+    events: 'Events',
     quizzes: 'Quizzes',
     songtest: 'Song Test',
     bans: 'Ban List',
@@ -137,6 +138,7 @@
     if (view === 'overview') loadOverview();
     if (view === 'setup') loadConfig();
     if (view === 'commands') loadCommands();
+    if (view === 'events') loadEvents();
     if (view === 'quizzes') loadQuizzes();
     if (view === 'bans') loadBans();
     if (view === 'economy') loadEconomy();
@@ -155,6 +157,10 @@
       const state = await fetch('/api/auth/state', {
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
       }).then((r) => r.json());
+
+      if (state.botVersion && $('auth-version')) {
+        $('auth-version').textContent = `v${String(state.botVersion).replace(/^v/i, '')}`;
+      }
 
       if (state.authenticated) {
         enterApp();
@@ -685,6 +691,165 @@
     }
   }
 
+  let eventPreviewCtx = { prefix: '!', botName: 'Mint Bot' };
+
+  function fillEventPreview(template, vars) {
+    let out = String(template || '');
+    for (const [k, v] of Object.entries(vars)) {
+      out = out.replace(new RegExp(`\\{${k}\\}`, 'gi'), String(v));
+    }
+    return out.trim() || '(empty message)';
+  }
+
+  function renderEventPreviews() {
+    const vars = {
+      names: 'Alex, Sam',
+      name: 'Alex',
+      actor: 'Jordan',
+      group: 'Study Group',
+      prefix: eventPreviewCtx.prefix,
+      botName: eventPreviewCtx.botName,
+      count: '12',
+    };
+    const wEl = $('ev-welcome-preview');
+    const lEl = $('ev-leave-preview');
+    const kEl = $('ev-kick-preview');
+    if (wEl) wEl.textContent = fillEventPreview($('ev-welcome-msg').value, vars);
+    if (lEl) lEl.textContent = fillEventPreview($('ev-leave-msg').value, vars);
+    if (kEl) kEl.textContent = fillEventPreview($('ev-kick-msg').value, vars);
+  }
+
+  async function toggleThreadProtection(threadID, patch, label) {
+    try {
+      await api(`/api/threads/${encodeURIComponent(threadID)}/protections`, {
+        method: 'POST',
+        body: patch,
+      });
+      showToast(label, 'success');
+      loadEvents();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function renderEventThreads(threads) {
+    const list = Array.isArray(threads) ? threads : [];
+    $('events-threads-count').textContent = String(list.length);
+    const tbody = $('events-threads-body');
+    tbody.textContent = '';
+
+    if (list.length === 0) {
+      const tr = el('tr');
+      const td = el('td', 'empty-cell', 'No group chats recorded yet.');
+      td.colSpan = 4;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const t of list) {
+      const tr = el('tr');
+
+      const nameTd = el('td');
+      nameTd.appendChild(el('div', 'cell-primary', t.name || 'Group Chat'));
+      nameTd.appendChild(el('div', 'cell-sub mono', t.threadID));
+      tr.appendChild(nameTd);
+
+      const ignoredCount = Array.isArray(t.antiLeaveIgnored) ? t.antiLeaveIgnored.length : 0;
+      const alText = t.antiLeaveEnabled
+        ? `On (${ignoredCount} ignored)`
+        : 'Off';
+      tr.appendChild(el('td', 'mono', alText));
+
+      const lockedCount =
+        t.lockedNicknames && typeof t.lockedNicknames === 'object'
+          ? Object.keys(t.lockedNicknames).length
+          : 0;
+      const anText = t.antiNickEnabled
+        ? `Locked (${lockedCount})`
+        : 'Unlocked';
+      tr.appendChild(el('td', 'mono', anText));
+
+      const actTd = el('td', 'num');
+      const acts = el('div', 'song-actions');
+
+      const alBtn = el(
+        'button',
+        t.antiLeaveEnabled ? 'btn btn-secondary btn-sm' : 'btn btn-primary btn-sm',
+        t.antiLeaveEnabled ? 'Disable anti-leave' : 'Enable anti-leave'
+      );
+      alBtn.type = 'button';
+      alBtn.addEventListener('click', () =>
+        toggleThreadProtection(
+          t.threadID,
+          { antiLeaveEnabled: !t.antiLeaveEnabled },
+          `Anti-leave ${!t.antiLeaveEnabled ? 'enabled' : 'disabled'} for ${t.name || t.threadID}.`
+        )
+      );
+      acts.appendChild(alBtn);
+
+      if (t.antiNickEnabled) {
+        const anBtn = el('button', 'btn btn-danger-outline btn-sm', 'Unlock nicks');
+        anBtn.type = 'button';
+        anBtn.addEventListener('click', () =>
+          toggleThreadProtection(
+            t.threadID,
+            { antiNickEnabled: false },
+            `Unlocked nicknames for ${t.name || t.threadID}.`
+          )
+        );
+        acts.appendChild(anBtn);
+      }
+
+      actTd.appendChild(acts);
+      tr.appendChild(actTd);
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function loadEvents() {
+    try {
+      const [cfgData, thrData] = await Promise.all([api('/api/config'), api('/api/threads')]);
+      const cfg = cfgData.config || {};
+      eventPreviewCtx = {
+        prefix: cfg.noPrefix ? '' : cfg.prefix || '!',
+        botName: cfg.botName || 'Mint Bot',
+      };
+      $('ev-welcome-enabled').checked = cfg.memberWelcomeEnabled !== false;
+      $('ev-welcome-msg').value =
+        cfg.memberWelcomeMessage || 'Welcome to {group}, {names}! Use {prefix}help to see commands and games.';
+      $('ev-leave-enabled').checked = cfg.memberLeaveEnabled !== false;
+      $('ev-leave-msg').value = cfg.memberLeaveMessage || '{name} left {group}.';
+      $('ev-kick-msg').value = cfg.memberKickMessage || '{name} was removed from {group} by {actor}.';
+      $('ev-bot-welcome-msg').value = cfg.welcomeMessage || '';
+      renderEventPreviews();
+      renderEventThreads(thrData.threads || []);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function saveEvents(e) {
+    if (e) e.preventDefault();
+    try {
+      await api('/api/config', {
+        method: 'POST',
+        body: {
+          memberWelcomeEnabled: $('ev-welcome-enabled').checked,
+          memberWelcomeMessage: $('ev-welcome-msg').value.trim(),
+          memberLeaveEnabled: $('ev-leave-enabled').checked,
+          memberLeaveMessage: $('ev-leave-msg').value.trim(),
+          memberKickMessage: $('ev-kick-msg').value.trim(),
+          welcomeMessage: $('ev-bot-welcome-msg').value.trim(),
+        },
+      });
+      showToast('Event messages saved.', 'success');
+      renderEventPreviews();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
   async function loadBans() {
     try {
       const { users, threads } = await api('/api/bans');
@@ -1099,6 +1264,12 @@
       btn.disabled = false;
       btn.textContent = 'Search';
     }
+  });
+
+  $('events-form').addEventListener('submit', saveEvents);
+  $('events-save-top-btn').addEventListener('click', () => saveEvents());
+  ['ev-welcome-msg', 'ev-leave-msg', 'ev-kick-msg'].forEach((id) => {
+    $(id).addEventListener('input', renderEventPreviews);
   });
 
   $('ban-form').addEventListener('submit', async (e) => {

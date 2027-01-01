@@ -79,6 +79,40 @@ export async function setBotNickname(api, nickname, threadID, botUid) {
   }
 }
 
+export async function setUserNickname(api, nickname, threadID, participantID) {
+  if (!api || !threadID || !participantID) return false;
+  const cleanNick = String(nickname ?? '').slice(0, 64);
+
+  try {
+    if (typeof api.nickname === 'function') {
+      await api.nickname(cleanNick, String(threadID), String(participantID));
+      return true;
+    }
+    return false;
+  } catch (err) {
+    logger.warn('nickname', `Could not restore nickname for ${participantID} in ${threadID}: ${err?.message || err}`);
+    return false;
+  }
+}
+
+export async function addUserToGroup(api, userID, threadID) {
+  if (!api || !userID || !threadID) {
+    return { ok: false, error: 'Missing user or thread ID.' };
+  }
+  if (typeof api.gcmember !== 'function') {
+    return { ok: false, error: 'ws3-fca API instance does not support gcmember.' };
+  }
+  try {
+    const res = await api.gcmember('add', String(userID), String(threadID));
+    if (res && res.type === 'error_gc') {
+      return { ok: false, error: res.error || 'Could not add user back to group.' };
+    }
+    return { ok: true, result: res };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Could not add user back to group.' };
+  }
+}
+
 export async function getUserName(api, uid) {
   if (!api || !uid) return 'Messenger User';
   try {
