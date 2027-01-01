@@ -18,7 +18,7 @@ export default {
     if (n === session.target) {
       session.done = true;
       const reward = 250;
-      await saveUser(user.uid, { wallet: (user.wallet || 0) + reward, totalEarned: (user.totalEarned || 0) + reward });
+      await saveUser(user.uid, { balance: (user.balance || 0) + reward, totalWon: (user.totalWon || 0) + reward });
       await reply(`${SYMBOLS.trophy} Nailed it in ${session.tries} tries! It was ${session.target}. +${formatMoney(reward)}!`);
       return true;
     }

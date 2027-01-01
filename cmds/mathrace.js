@@ -21,7 +21,7 @@ export default {
     if (!Number.isFinite(n)) return false;
     if (n === session.ans) {
       session.done = true;
-      await saveUser(user.uid, { wallet: (user.wallet || 0) + 150, totalEarned: (user.totalEarned || 0) + 150 });
+      await saveUser(user.uid, { balance: (user.balance || 0) + 150, totalWon: (user.totalWon || 0) + 150 });
       await reply(`${SYMBOLS.check} Fast! ${session.ans} is right. +${formatMoney(150)}`);
       return true;
     }

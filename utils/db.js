@@ -4,6 +4,7 @@ import User from '../models/User.js';
 import Thread from '../models/Thread.js';
 import CommandLog from '../models/CommandLog.js';
 import Quiz from '../models/Quiz.js';
+import Garden from '../models/Garden.js';
 import { DEFAULT_CONFIG, ECONOMY_DEFAULTS } from '../data/config.js';
 import { DEFAULT_QUIZZES, QUIZ_DIFFICULTIES } from '../data/quizzes.js';
 import { logger } from './logger.js';
@@ -38,6 +39,7 @@ const memory = {
   threads: new Map(),
   commandLogs: [],
   quizzes: DEFAULT_QUIZZES.map((q, idx) => makeMemoryQuiz(q, idx)),
+  gardens: new Map(),
 };
 
 export async function connectDatabase() {
@@ -656,4 +658,69 @@ export async function pickRandomQuiz({ difficulty = '', excludeIds = [] } = {}) 
   const fresh = all.filter((q) => !excluded.has(String(q._id)));
   const pool = fresh.length > 0 ? fresh : all;
   return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function makeDefaultGarden(uid) {
+  return {
+    uid: String(uid).trim(),
+    maxPlots: 6,
+    nextFruitId: 1,
+    seeds: { carrot: 3 },
+    gear: { wateringcan: 1, sprinkler: 0 },
+    plots: [],
+    crate: [],
+    stats: {
+      totalSold: 0,
+      totalHarvested: 0,
+      heaviestKg: 0,
+      heaviestName: '',
+      petHatches: 0,
+    },
+    pet: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+}
+
+export async function getOrCreateGarden(uid) {
+  const cleanUid = String(uid).trim();
+  if (isMongoReady()) {
+    let doc = await Garden.findOne({ uid: cleanUid });
+    if (!doc) {
+      doc = await Garden.create(makeDefaultGarden(cleanUid));
+    }
+    return doc.toObject();
+  }
+
+  let existing = memory.gardens.get(cleanUid);
+  if (!existing) {
+    existing = makeDefaultGarden(cleanUid);
+    memory.gardens.set(cleanUid, existing);
+  }
+  return structuredClone(existing);
+}
+
+export async function saveGarden(uid, updates) {
+  const cleanUid = String(uid).trim();
+  if (isMongoReady()) {
+    const doc = await Garden.findOneAndUpdate(
+      { uid: cleanUid },
+      { $set: updates, $setOnInsert: { uid: cleanUid } },
+      { new: true, upsert: true }
+    ).lean();
+    return doc;
+  }
+
+  const current = memory.gardens.get(cleanUid) || makeDefaultGarden(cleanUid);
+  const next = { ...current, ...updates, uid: cleanUid, updatedAt: new Date() };
+  memory.gardens.set(cleanUid, next);
+  return structuredClone(next);
+}
+
+export async function listGardens({ limit = 50 } = {}) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  if (isMongoReady()) {
+    return Garden.find({}).limit(safeLimit).lean();
+  }
+  return [...memory.gardens.values()].slice(0, safeLimit).map((g) => structuredClone(g));
 }

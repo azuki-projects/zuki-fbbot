@@ -23,7 +23,7 @@ export default {
     if (g.length > 1) {
       if (g === session.word) {
         session.done = true;
-        await saveUser(user.uid, { wallet: (user.wallet || 0) + 300, totalEarned: (user.totalEarned || 0) + 300 });
+        await saveUser(user.uid, { balance: (user.balance || 0) + 300, totalWon: (user.totalWon || 0) + 300 });
         await reply(`${SYMBOLS.trophy} You solved it: ${toSansBold(session.word.toUpperCase())}! +${formatMoney(300)}`);
         return true;
       }
@@ -35,7 +35,7 @@ export default {
     const won = [...session.word].every((c) => session.guessed.includes(c));
     if (won) {
       session.done = true;
-      await saveUser(user.uid, { wallet: (user.wallet || 0) + 300, totalEarned: (user.totalEarned || 0) + 300 });
+      await saveUser(user.uid, { balance: (user.balance || 0) + 300, totalWon: (user.totalWon || 0) + 300 });
       await reply(`${SYMBOLS.trophy} You won: ${toSansBold(session.word.toUpperCase())}! +${formatMoney(300)}`);
       return true;
     }

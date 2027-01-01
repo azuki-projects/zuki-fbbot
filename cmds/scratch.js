@@ -8,7 +8,7 @@ export default {
   async execute({ user, reply }) {
     const prizes = [0, 25, 50, 100, 150, 300, 750];
     const amt = prizes[Math.floor(Math.random() * prizes.length)];
-    if (amt > 0) await saveUser(user.uid, { wallet: (user.wallet || 0) + amt, totalEarned: (user.totalEarned || 0) + amt });
+    if (amt > 0) await saveUser(user.uid, { balance: (user.balance || 0) + amt, totalWon: (user.totalWon || 0) + amt });
     return reply(buildCard({ title: `🎫 ${toSansBold('SCRATCH CARD')}`, body: [amt > 0 ? `You won ${toSansBold(formatMoney(amt))}!` : 'Better luck next scratch!'] }));
   },
 };

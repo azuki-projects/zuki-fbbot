@@ -18,7 +18,7 @@ export default {
     if (!g) return false;
     if (g === session.answer) {
       session.done = true;
-      await saveUser(user.uid, { wallet: (user.wallet || 0) + 200, totalEarned: (user.totalEarned || 0) + 200 });
+      await saveUser(user.uid, { balance: (user.balance || 0) + 200, totalWon: (user.totalWon || 0) + 200 });
       await reply(`${SYMBOLS.check} Correct! It was ${toSansBold(session.answer.toUpperCase())}. +${formatMoney(200)}`);
       return true;
     }

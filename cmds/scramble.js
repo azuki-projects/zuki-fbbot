@@ -25,7 +25,7 @@ export default {
     if (guess === session.word) {
       session.done = true;
       const reward = 180;
-      await saveUser(user.uid, { wallet: (user.wallet || 0) + reward, totalEarned: (user.totalEarned || 0) + reward });
+      await saveUser(user.uid, { balance: (user.balance || 0) + reward, totalWon: (user.totalWon || 0) + reward });
       await reply(`${SYMBOLS.check} Correct! The word was ${toSansBold(session.word)}. +${formatMoney(reward)}!`);
       return true;
     }

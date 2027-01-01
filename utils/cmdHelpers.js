@@ -403,12 +403,11 @@ export function hslToRgb(h, s, l) {
 
 export async function resolveActorAndTarget({ api, event, args, user }) {
   const actorName = await getStrictUserName(api, user.uid, { mentionName: user?.name });
-  const mentionEntries = Object.entries(event?.mentions || {});
-  const targetUid = resolveTargetUid({ event, args, fallbackToSender: false });
+  const targetInfo = resolveTargetUid({ event, args, user, allowSelf: false });
+  const targetUid = targetInfo.uid;
   let targetName = '';
   if (targetUid) {
-    const mentionName = mentionEntries.find(([id]) => String(id) === String(targetUid))?.[1];
-    targetName = await getStrictUserName(api, targetUid, { mentionName });
+    targetName = await getStrictUserName(api, targetUid, { mentionName: targetInfo.mentionName });
   } else {
     const raw = args.join(' ').replace(/^@/, '').trim();
     if (raw) targetName = raw.slice(0, 40);
@@ -443,12 +442,12 @@ export async function runGatherCommand({ user, reply, title, emoji, lootTable, m
   const baseGain = Math.floor(minGain + Math.random() * (maxGain - minGain + 1));
   const finalGain = Math.max(10, Math.round(baseGain * (loot.mult || 1)));
   const xpRes = addXp(user, xpGain);
-  const nextWallet = (user.wallet || 0) + finalGain + (xpRes.bonus || 0);
+  const nextWallet = (user.balance || 0) + finalGain + (xpRes.bonus || 0);
   await saveUser(user.uid, {
-    wallet: nextWallet,
+    balance: nextWallet,
     xp: xpRes.xp,
     level: xpRes.level,
-    totalEarned: (user.totalEarned || 0) + finalGain,
+    totalWon: (user.totalWon || 0) + finalGain,
   });
   const body = [
     `${SYMBOLS.spark} Found: ${toSansBold(loot.name)}`,
