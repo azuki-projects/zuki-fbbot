@@ -24,6 +24,18 @@ const botConfigSchema = new mongoose.Schema(
     adminUids: { type: [String], default: [] },
     autoStart: { type: Boolean, default: true },
     desiredRunning: { type: Boolean, default: false },
+    aiEnabled: { type: Boolean, default: true },
+    aiName: { type: String, default: 'Zuki' },
+    aiPersonality: {
+      type: String,
+      default:
+        'Warm, witty, down-to-earth friend in a group chat. Speaks naturally like a real person using everyday phrasing, remembers who said what, picks up on the topic and mood, and never sounds robotic or overly formal.',
+    },
+    aiReplyLength: { type: String, default: 'short' },
+    aiContinuousMode: { type: String, default: 'reply' },
+    aiModel: { type: String, default: 'llama-3.3-70b-versatile' },
+    aiTemperature: { type: Number, default: 0.85 },
+    aiApiKey: { type: String, default: '' },
     online: { type: Boolean, default: true },
     forceLogin: { type: Boolean, default: true },
     updatePresence: { type: Boolean, default: true },

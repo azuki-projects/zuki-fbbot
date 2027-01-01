@@ -32,6 +32,14 @@ import {
   formatTrackDuration,
   searchSongs,
 } from './utils/music.js';
+import {
+  AI_PERSONALITY_PRESETS,
+  GROQ_DEFAULT_MODELS,
+  fetchGroqModels,
+  generateZukiReply,
+  maskApiKey,
+  resolveGroqApiKey,
+} from './utils/zuki.js';
 import { sendReply } from './utils/messenger.js';
 import { logger, logBus } from './utils/logger.js';
 import {
@@ -142,6 +150,23 @@ const ADMIN_PASSCODE_SALT = '5a1781607c0709f5419e43713f389ccc';
 const ADMIN_PASSCODE_HASH =
   'c6b1d7c930e666533c491d6fc2e917aefb6bf9da41d042831c236d812fadcdf343fc0e42db5f980f1f3a1c6d65ed89cfbafc1ae9a7c66fbcad8ac826f7f56ccf';
 
+function sanitizeAiConfig(config) {
+  const dbKey = typeof config.aiApiKey === 'string' ? config.aiApiKey.trim() : '';
+  const resolvedKey = resolveGroqApiKey(config);
+  return {
+    aiEnabled: config.aiEnabled !== false,
+    aiName: config.aiName || 'Zuki',
+    aiPersonality: config.aiPersonality || AI_PERSONALITY_PRESETS.friendly,
+    aiReplyLength: ['short', 'balanced', 'long'].includes(config.aiReplyLength) ? config.aiReplyLength : 'short',
+    aiContinuousMode: config.aiContinuousMode === 'continuous' ? 'continuous' : 'reply',
+    aiModel: config.aiModel || 'llama-3.3-70b-versatile',
+    aiTemperature: Number.isFinite(Number(config.aiTemperature)) ? Number(config.aiTemperature) : 0.85,
+    hasAiApiKey: Boolean(resolvedKey),
+    aiApiKeyHint: maskApiKey(resolvedKey),
+    aiApiKeySource: dbKey ? 'database' : process.env.GROQ_API_KEY ? 'env' : 'none',
+  };
+}
+
 function sanitizeConfigForClient(config) {
   const summary = summarizeAppState(config.appState);
   return {
@@ -159,6 +184,7 @@ function sanitizeConfigForClient(config) {
     adminUids: Array.isArray(config.adminUids) ? config.adminUids : [],
     autoStart: Boolean(config.autoStart),
     desiredRunning: Boolean(config.desiredRunning),
+    ...sanitizeAiConfig(config),
     online: Boolean(config.online),
     forceLogin: Boolean(config.forceLogin),
     updatePresence: Boolean(config.updatePresence),
@@ -514,6 +540,9 @@ app.post('/api/threads/:threadID/protections', requireAuth, async (req, res) => 
     if (typeof req.body?.antiLeaveEnabled === 'boolean') {
       patch.antiLeaveEnabled = req.body.antiLeaveEnabled;
     }
+    if (typeof req.body?.aiContinuous === 'boolean') {
+      patch.aiContinuous = req.body.aiContinuous;
+    }
     if (req.body?.antiNickEnabled === false) {
       patch.antiNickEnabled = false;
       patch.lockedNicknames = {};
@@ -526,6 +555,125 @@ app.post('/api/threads/:threadID/protections', requireAuth, async (req, res) => 
     res.json({ ok: true, thread: updated });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Zuki AI (Groq) routes
+app.get('/api/ai/config', requireAuth, async (req, res) => {
+  try {
+    const config = await getConfig();
+    res.json({
+      ai: sanitizeAiConfig(config),
+      models: GROQ_DEFAULT_MODELS,
+      presets: AI_PERSONALITY_PRESETS,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/ai/config', requireAuth, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const patch = {};
+    if (typeof body.aiEnabled === 'boolean') patch.aiEnabled = body.aiEnabled;
+    if (typeof body.aiName === 'string') patch.aiName = cleanString(body.aiName, 32) || 'Zuki';
+    if (typeof body.aiPersonality === 'string') {
+      patch.aiPersonality = cleanString(body.aiPersonality, 1500) || AI_PERSONALITY_PRESETS.friendly;
+    }
+    if (['short', 'balanced', 'long'].includes(String(body.aiReplyLength || '').toLowerCase())) {
+      patch.aiReplyLength = String(body.aiReplyLength).toLowerCase();
+    }
+    if (['reply', 'continuous'].includes(String(body.aiContinuousMode || '').toLowerCase())) {
+      patch.aiContinuousMode = String(body.aiContinuousMode).toLowerCase();
+    }
+    if (typeof body.aiModel === 'string' && body.aiModel.trim()) {
+      const cleanModel = body.aiModel.trim().slice(0, 120);
+      if (/^[a-zA-Z0-9._:/-]+$/.test(cleanModel)) {
+        patch.aiModel = cleanModel;
+      }
+    }
+    if (body.aiTemperature !== undefined) {
+      const t = Number(body.aiTemperature);
+      if (Number.isFinite(t)) patch.aiTemperature = Math.min(Math.max(t, 0), 1.5);
+    }
+    if (typeof body.aiApiKey === 'string' && body.aiApiKey.trim()) {
+      const cleanKey = body.aiApiKey.trim().slice(0, 240);
+      if (cleanKey.length < 10) {
+        return res.status(400).json({ error: 'Groq API key looks too short.' });
+      }
+      patch.aiApiKey = cleanKey;
+    }
+
+    const updated = await saveConfig(patch);
+    logger.success('ai', `Zuki AI settings saved (model: ${updated.aiModel}).`);
+    res.json({ ok: true, ai: sanitizeAiConfig(updated) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/ai/key', requireAuth, async (req, res) => {
+  try {
+    const updated = await saveConfig({ aiApiKey: '' });
+    logger.warn('ai', 'Saved Groq API key cleared from database.');
+    res.json({ ok: true, ai: sanitizeAiConfig(updated) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/ai/models', requireAuth, async (req, res) => {
+  try {
+    const config = await getConfig();
+    const typedKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    const apiKey = typedKey || resolveGroqApiKey(config);
+    const models = await fetchGroqModels(apiKey);
+    res.json({ ok: true, models });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Could not load Groq models.' });
+  }
+});
+
+app.post('/api/ai/test', requireAuth, async (req, res) => {
+  try {
+    const config = await getConfig();
+    const body = req.body || {};
+    const testConfig = {
+      ...config,
+      aiName: typeof body.aiName === 'string' && body.aiName.trim() ? cleanString(body.aiName, 32) : config.aiName,
+      aiPersonality:
+        typeof body.aiPersonality === 'string' && body.aiPersonality.trim()
+          ? cleanString(body.aiPersonality, 1500)
+          : config.aiPersonality,
+      aiReplyLength: ['short', 'balanced', 'long'].includes(String(body.aiReplyLength || '').toLowerCase())
+        ? String(body.aiReplyLength).toLowerCase()
+        : config.aiReplyLength,
+      aiModel:
+        typeof body.aiModel === 'string' && body.aiModel.trim() && /^[a-zA-Z0-9._:/-]+$/.test(body.aiModel.trim())
+          ? body.aiModel.trim().slice(0, 120)
+          : config.aiModel,
+      aiTemperature:
+        body.aiTemperature !== undefined && Number.isFinite(Number(body.aiTemperature))
+          ? Math.min(Math.max(Number(body.aiTemperature), 0), 1.5)
+          : config.aiTemperature,
+    };
+    const prompt = cleanString(String(body.prompt || 'Hey, what are we talking about today?'), 400);
+    const speakerName = cleanString(String(body.speakerName || 'Alex'), 40) || 'Alex';
+    const apiKeyOverride = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+
+    const result = await generateZukiReply({
+      config: testConfig,
+      threadID: 'dashboard_test',
+      speakerName,
+      userMessage: prompt,
+      isGroup: true,
+      saveToMemory: false,
+      apiKeyOverride,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Groq test failed.' });
   }
 });
 

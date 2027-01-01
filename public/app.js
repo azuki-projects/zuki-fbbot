@@ -26,6 +26,7 @@
     setup: 'Bot Setup',
     commands: 'Commands',
     events: 'Events',
+    zuki: 'Zuki AI',
     quizzes: 'Quizzes',
     songtest: 'Song Test',
     bans: 'Ban List',
@@ -139,6 +140,7 @@
     if (view === 'setup') loadConfig();
     if (view === 'commands') loadCommands();
     if (view === 'events') loadEvents();
+    if (view === 'zuki') loadAiConfig();
     if (view === 'quizzes') loadQuizzes();
     if (view === 'bans') loadBans();
     if (view === 'economy') loadEconomy();
@@ -850,6 +852,150 @@
     }
   }
 
+  let aiPresets = {};
+
+  function populateAiModels(models, selectedId) {
+    const select = $('ai-model');
+    select.textContent = '';
+    const list = Array.isArray(models) && models.length > 0 ? models : [];
+    let found = false;
+    for (const m of list) {
+      const id = typeof m === 'string' ? m : m.id;
+      const label = typeof m === 'string' ? m : m.label || m.id;
+      const opt = el('option', '', label);
+      opt.value = id;
+      if (id === selectedId) {
+        opt.selected = true;
+        found = true;
+      }
+      select.appendChild(opt);
+    }
+    if (selectedId && !found) {
+      const opt = el('option', '', selectedId);
+      opt.value = selectedId;
+      opt.selected = true;
+      select.insertBefore(opt, select.firstChild);
+    }
+  }
+
+  function applyAiState(ai) {
+    if (!ai) return;
+    $('ai-enabled').checked = ai.aiEnabled !== false;
+    $('ai-name').value = ai.aiName || 'Zuki';
+    $('ai-length').value = ai.aiReplyLength || 'short';
+    $('ai-continuous-mode').value = ai.aiContinuousMode === 'continuous' ? 'continuous' : 'reply';
+    $('ai-temperature').value = String(ai.aiTemperature ?? 0.85);
+    $('ai-personality').value = ai.aiPersonality || '';
+    $('ai-api-key').value = '';
+
+    if (ai.hasAiApiKey) {
+      $('ai-key-status').textContent = `Saved (${ai.aiApiKeyHint})`;
+      $('ai-key-hint').textContent = `Key source: ${ai.aiApiKeySource === 'database' ? 'Database' : 'Environment'} (${ai.aiApiKeyHint}). Leave blank to keep it.`;
+    } else {
+      $('ai-key-status').textContent = 'Not configured';
+      $('ai-key-hint').textContent = 'Enter a Groq API key (starts with gsk_) and click Save AI settings.';
+    }
+  }
+
+  async function loadAiConfig() {
+    try {
+      const data = await api('/api/ai/config');
+      aiPresets = data.presets || {};
+      populateAiModels(data.models || [], data.ai?.aiModel || 'llama-3.3-70b-versatile');
+      applyAiState(data.ai);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function saveAiConfig(e) {
+    if (e) e.preventDefault();
+    try {
+      const payload = {
+        aiEnabled: $('ai-enabled').checked,
+        aiName: $('ai-name').value.trim() || 'Zuki',
+        aiReplyLength: $('ai-length').value,
+        aiContinuousMode: $('ai-continuous-mode').value,
+        aiTemperature: Number($('ai-temperature').value),
+        aiPersonality: $('ai-personality').value.trim(),
+        aiModel: $('ai-model').value,
+      };
+      const typedKey = $('ai-api-key').value.trim();
+      if (typedKey) payload.aiApiKey = typedKey;
+
+      const res = await api('/api/ai/config', { method: 'POST', body: payload });
+      applyAiState(res.ai);
+      showToast('Zuki AI settings saved.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function refreshAiModels() {
+    const btn = $('ai-refresh-models-btn');
+    btn.disabled = true;
+    btn.textContent = 'Loading...';
+    try {
+      const currentModel = $('ai-model').value;
+      const typedKey = $('ai-api-key').value.trim();
+      const res = await api('/api/ai/models', {
+        method: 'POST',
+        body: typedKey ? { apiKey: typedKey } : {},
+      });
+      populateAiModels(res.models || [], currentModel);
+      showToast(`Loaded ${(res.models || []).length} Groq model(s).`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Refresh models';
+    }
+  }
+
+  async function clearAiKey() {
+    try {
+      const res = await api('/api/ai/key', { method: 'DELETE' });
+      applyAiState(res.ai);
+      showToast('Saved Groq API key cleared.', 'info');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function runAiTest(e) {
+    e.preventDefault();
+    const btn = $('ai-test-btn');
+    btn.disabled = true;
+    btn.textContent = 'Testing...';
+    $('ai-test-meta').textContent = '';
+    try {
+      const payload = {
+        aiName: $('ai-name').value.trim() || 'Zuki',
+        aiPersonality: $('ai-personality').value.trim(),
+        aiReplyLength: $('ai-length').value,
+        aiModel: $('ai-model').value,
+        aiTemperature: Number($('ai-temperature').value),
+        speakerName: $('ai-test-speaker').value.trim() || 'Alex',
+        prompt: $('ai-test-prompt').value.trim(),
+      };
+      const typedKey = $('ai-api-key').value.trim();
+      if (typedKey) payload.apiKey = typedKey;
+
+      const res = await api('/api/ai/test', { method: 'POST', body: payload });
+      $('ai-test-output').textContent = res.text || '';
+      $('ai-test-meta').textContent = `${res.model} · ${res.topic} · ${res.latencyMs}ms`;
+      $('ai-test-output-box').classList.remove('hidden');
+      showToast('Groq test succeeded.', 'success');
+    } catch (err) {
+      $('ai-test-output').textContent = `Error: ${err.message}`;
+      $('ai-test-output-box').classList.remove('hidden');
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Test Zuki';
+    }
+  }
+
   async function loadBans() {
     try {
       const { users, threads } = await api('/api/bans');
@@ -1270,6 +1416,21 @@
   $('events-save-top-btn').addEventListener('click', () => saveEvents());
   ['ev-welcome-msg', 'ev-leave-msg', 'ev-kick-msg'].forEach((id) => {
     $(id).addEventListener('input', renderEventPreviews);
+  });
+
+  $('ai-form').addEventListener('submit', saveAiConfig);
+  $('ai-save-top-btn').addEventListener('click', () => saveAiConfig());
+  $('ai-refresh-models-btn').addEventListener('click', refreshAiModels);
+  $('ai-clear-key-btn').addEventListener('click', clearAiKey);
+  $('ai-test-form').addEventListener('submit', runAiTest);
+  document.querySelectorAll('[data-ai-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = aiPresets[btn.dataset.aiPreset];
+      if (preset) {
+        $('ai-personality').value = preset;
+        showToast(`Applied ${btn.dataset.aiPreset} preset. Click Save to keep it.`, 'info');
+      }
+    });
   });
 
   $('ban-form').addEventListener('submit', async (e) => {

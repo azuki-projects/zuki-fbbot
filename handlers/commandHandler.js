@@ -13,6 +13,8 @@ import { tryConsumeCooldown, refundCooldown } from '../utils/cooldown.js';
 import { sendReply, getUserName, getThreadInfoSafe, getUserRole, roleLabel, react } from '../utils/messenger.js';
 import { SYMBOLS } from '../utils/symbols.js';
 import { logger } from '../utils/logger.js';
+import { handleZukiContinuous } from '../cmds/zuki.js';
+import { isZukiSessionActive } from '../utils/zuki.js';
 
 const commands = new Map();
 const aliases = new Map();
@@ -236,23 +238,58 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
   let commandText = '';
   let usedPrefix = '';
 
+  let invoked = '';
+  let parts = [];
+  let cmd = null;
+
   if (effectivePrefix && rawBody.startsWith(effectivePrefix)) {
     commandText = rawBody.slice(effectivePrefix.length).trim();
     usedPrefix = effectivePrefix;
   } else if (noPrefix) {
     commandText = rawBody;
     usedPrefix = '';
-  } else {
-    return;
   }
 
-  if (!commandText) return;
-  const parts = commandText.split(/\s+/);
-  const invoked = parts.shift()?.toLowerCase();
-  if (!invoked) return;
+  if (commandText) {
+    parts = commandText.split(/\s+/);
+    invoked = parts.shift()?.toLowerCase() || '';
+    cmd = invoked ? getCommand(invoked) : null;
+  }
 
-  const cmd = getCommand(invoked);
-  if (!cmd) return;
+  if (!cmd) {
+    // Allow continuous Zuki AI chat on non-command messages when enabled
+    const globalContinuous = String(config?.aiContinuousMode || 'reply').toLowerCase() === 'continuous';
+    const shouldTryZuki =
+      config?.aiEnabled !== false &&
+      (Boolean(thread?.aiContinuous) || (globalContinuous && isZukiSessionActive(threadID)));
+
+    if (shouldTryZuki) {
+      // Skip obvious prefixed commands that didn't match so we don't reply to typos like !xyz
+      if (effectivePrefix && rawBody.startsWith(effectivePrefix)) return;
+      const autoCd = tryConsumeCooldown('zuki:auto', senderID, 3);
+      if (!autoCd.allowed) return;
+      let sender = await getOrCreateUser(senderID);
+      if (sender.banned && !isBotAdmin) return;
+      if (thread.banned && !isBotAdmin) return;
+      if (!sender.name || sender.name === 'Messenger User') {
+        const resolvedName = await getUserName(api, senderID);
+        if (resolvedName && resolvedName !== 'Messenger User') {
+          sender = await saveUser(senderID, { name: resolvedName });
+        }
+      }
+      await handleZukiContinuous({
+        api,
+        event,
+        rawBody,
+        config,
+        thread,
+        user: sender,
+        registerReply,
+        sendReplyFn: (msg) => sendReply(api, msg, threadID, messageID),
+      });
+    }
+    return;
+  }
 
   // Atomic cooldown check BEFORE any async DB/API awaits so rapid spam ALWAYS reacts with ⏳ and never double-replies
   const cd = tryConsumeCooldown(cmd.meta.name, senderID, cmd.meta.cooldown);

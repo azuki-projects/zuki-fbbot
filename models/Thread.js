@@ -13,6 +13,7 @@ const threadSchema = new mongoose.Schema(
     antiLeaveIgnored: { type: [String], default: [] },
     antiNickEnabled: { type: Boolean, default: false },
     lockedNicknames: { type: mongoose.Schema.Types.Mixed, default: {} },
+    aiContinuous: { type: Boolean, default: false },
     messageCount: { type: Number, default: 0 },
     lastActive: { type: Date, default: Date.now },
     banned: { type: Boolean, default: false, index: true },
