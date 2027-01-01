@@ -13,8 +13,7 @@ import { tryConsumeCooldown, refundCooldown } from '../utils/cooldown.js';
 import { sendReply, getUserName, getThreadInfoSafe, getUserRole, roleLabel, react } from '../utils/messenger.js';
 import { SYMBOLS } from '../utils/symbols.js';
 import { logger } from '../utils/logger.js';
-import { handleZukiContinuous } from '../cmds/zuki.js';
-import { isZukiSessionActive } from '../utils/zuki.js';
+import { handleZukiMention, isZukiMentioned } from '../cmds/zuki.js';
 
 const commands = new Map();
 const aliases = new Map();
@@ -257,17 +256,15 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
   }
 
   if (!cmd) {
-    // Allow continuous Zuki AI chat on non-command messages when enabled
-    const globalContinuous = String(config?.aiContinuousMode || 'reply').toLowerCase() === 'continuous';
+    // Only trigger Zuki on non-command messages when explicitly mentioned (bot tag or @aiName)
     const shouldTryZuki =
       config?.aiEnabled !== false &&
-      (Boolean(thread?.aiContinuous) || (globalContinuous && isZukiSessionActive(threadID)));
+      isZukiMentioned(event, rawBody, botUid, config?.aiName || 'Zuki');
 
     if (shouldTryZuki) {
-      // Skip obvious prefixed commands that didn't match so we don't reply to typos like !xyz
       if (effectivePrefix && rawBody.startsWith(effectivePrefix)) return;
-      const autoCd = tryConsumeCooldown('zuki:auto', senderID, 3);
-      if (!autoCd.allowed) return;
+      const mentionCd = tryConsumeCooldown('zuki:mention', senderID, 2);
+      if (!mentionCd.allowed) return;
       let sender = await getOrCreateUser(senderID);
       if (sender.banned && !isBotAdmin) return;
       if (thread.banned && !isBotAdmin) return;
@@ -277,13 +274,13 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
           sender = await saveUser(senderID, { name: resolvedName });
         }
       }
-      await handleZukiContinuous({
+      await handleZukiMention({
         api,
         event,
         rawBody,
         config,
-        thread,
         user: sender,
+        botUid,
         registerReply,
         sendReplyFn: (msg) => sendReply(api, msg, threadID, messageID),
       });

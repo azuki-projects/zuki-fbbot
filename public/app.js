@@ -883,7 +883,7 @@
     $('ai-enabled').checked = ai.aiEnabled !== false;
     $('ai-name').value = ai.aiName || 'Zuki';
     $('ai-length').value = ai.aiReplyLength || 'short';
-    $('ai-continuous-mode').value = ai.aiContinuousMode === 'continuous' ? 'continuous' : 'reply';
+    $('ai-continuous-mode').value = 'reply';
     $('ai-temperature').value = String(ai.aiTemperature ?? 0.85);
     $('ai-personality').value = ai.aiPersonality || '';
     $('ai-api-key').value = '';

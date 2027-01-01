@@ -1,4 +1,3 @@
-import { saveThread } from '../utils/db.js';
 import { getStrictUserName } from '../utils/users.js';
 import {
   generateZukiReply,
@@ -8,6 +7,34 @@ import {
 } from '../utils/zuki.js';
 import { buildCard, SYMBOLS } from '../utils/symbols.js';
 import { toSansBold, toSmallCaps } from '../utils/fonts.js';
+
+function stripMentionText(rawBody, event, botUid, aiName) {
+  let text = String(rawBody || '');
+  const mentions = event?.mentions || {};
+  if (botUid && mentions[String(botUid)]) {
+    const label = String(mentions[String(botUid)]).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (label) {
+      text = text.replace(new RegExp(label, 'gi'), ' ');
+    }
+  }
+  const cleanName = String(aiName || 'Zuki').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (cleanName) {
+    text = text.replace(new RegExp(`@${cleanName}\\b`, 'gi'), ' ');
+  }
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+export function isZukiMentioned(event, rawBody, botUid, aiName) {
+  const mentions = event?.mentions || {};
+  if (botUid && Object.prototype.hasOwnProperty.call(mentions, String(botUid))) {
+    return true;
+  }
+  const cleanName = String(aiName || 'Zuki').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (cleanName && new RegExp(`(^|\\s)@${cleanName}(\\b|\\s|$)`, 'i').test(String(rawBody || ''))) {
+    return true;
+  }
+  return false;
+}
 
 async function sendZukiResponse({ api, event, text, config, user, reply, registerReply }) {
   if (config?.aiEnabled === false) {
@@ -45,29 +72,24 @@ async function sendZukiResponse({ api, event, text, config, user, reply, registe
   }
 }
 
-export async function handleZukiContinuous({
+export async function handleZukiMention({
   api,
   event,
   rawBody,
   config,
-  thread,
   user,
+  botUid,
   registerReply,
   sendReplyFn,
 }) {
-  if (!rawBody || rawBody.length < 1) return false;
   if (config?.aiEnabled === false) return false;
   if (!resolveGroqApiKey(config)) return false;
 
-  const isContinuousGlobal = String(config?.aiContinuousMode || 'reply').toLowerCase() === 'continuous';
-  const isContinuousThread = Boolean(thread?.aiContinuous);
-  if (!isContinuousGlobal && !isContinuousThread) return false;
+  const aiName = config?.aiName || 'Zuki';
+  if (!isZukiMentioned(event, rawBody, botUid, aiName)) return false;
 
-  // In global continuous mode, only keep talking inside threads where Zuki was started recently (or explicitly pinned ON)
-  if (!isContinuousThread) {
-    const stats = getZukiSessionStats(event.threadID);
-    if (!stats.active) return false;
-  }
+  const cleaned = stripMentionText(rawBody, event, botUid, aiName);
+  const prompt = cleaned || 'Hey! You got tagged—say hi naturally.';
 
   const speakerName = await getStrictUserName(api, user.uid, {
     mentionName: user?.name,
@@ -78,7 +100,7 @@ export async function handleZukiContinuous({
       config,
       threadID: event.threadID,
       speakerName,
-      userMessage: rawBody,
+      userMessage: prompt,
       isGroup: Boolean(event.isGroup),
       saveToMemory: true,
     });
@@ -100,24 +122,19 @@ export default {
   meta: {
     name: 'zuki',
     aliases: ['ai', 'chat', 'ask'],
-    usage: 'zuki <message> | auto on/off | clear | status',
+    usage: 'zuki <message> | clear | status',
     role: 0,
     category: 'AI',
     cooldown: 2,
-    description: 'Human-like Groq AI chat with name awareness, topic tracking, reply-to-continue, and optional continuous chat.',
+    description: 'Human-like Groq AI chat. Responds only to the zuki command, replies to its messages, or @mentions.',
   },
-  async execute({ api, event, args, config, user, thread, displayPrefix, reply, registerReply }) {
+  async execute({ api, event, args, config, user, displayPrefix, reply, registerReply }) {
     const aiName = config?.aiName || 'Zuki';
     const sub = (args[0] || '').toLowerCase();
 
     if (args.length === 0 || sub === 'status') {
       const stats = getZukiSessionStats(event.threadID);
       const hasKey = Boolean(resolveGroqApiKey(config));
-      const modeLabel = thread?.aiContinuous
-        ? 'Continuous (this chat ON)'
-        : config?.aiContinuousMode === 'continuous'
-          ? 'Continuous (when active)'
-          : 'Reply only';
 
       return reply(
         buildCard({
@@ -126,10 +143,10 @@ export default {
             `${toSmallCaps('status')}: ${config?.aiEnabled === false ? `${SYMBOLS.cross} Disabled` : hasKey ? `${SYMBOLS.check} Ready` : `${SYMBOLS.warn} Missing Groq key`}`,
             `${toSmallCaps('model')}: ${config?.aiModel || 'llama-3.3-70b-versatile'}`,
             `${toSmallCaps('length')}: ${config?.aiReplyLength || 'short'}`,
-            `${toSmallCaps('mode')}: ${modeLabel}`,
+            `${toSmallCaps('triggers')}: Command, reply, or @mention only`,
             `${toSmallCaps('memory')}: ${stats.turns} msg(s) · topic: ${stats.topic}`,
           ],
-          footer: `${displayPrefix}zuki <msg> · auto on/off · clear`,
+          footer: `${displayPrefix}zuki <msg> · ${displayPrefix}zuki clear`,
         })
       );
     }
@@ -139,34 +156,13 @@ export default {
       return reply(`${SYMBOLS.check} Cleared ${aiName}'s memory for this chat.`);
     }
 
-    if ((sub === 'auto' || sub === 'continuous') && ['on', 'off', 'enable', 'disable'].includes((args[1] || '').toLowerCase())) {
-      const turnOn = ['on', 'enable'].includes(args[1].toLowerCase());
-      await saveThread(thread.threadID, { aiContinuous: turnOn });
-      if (!turnOn) {
-        return reply(`${SYMBOLS.warn} Continuous chat is now ${toSansBold('OFF')} for this chat. Reply directly to ${aiName}'s messages to keep chatting.`);
-      }
-      return reply(
-        `${SYMBOLS.check} Continuous chat is now ${toSansBold('ON')} for this chat. Just talk normally and ${aiName} will follow along!`
-      );
-    }
-
-    if (sub === 'on' && args.length === 1) {
-      await saveThread(thread.threadID, { aiContinuous: true });
-      return reply(`${SYMBOLS.check} Continuous chat is now ${toSansBold('ON')} for this chat.`);
-    }
-
-    if (sub === 'off' && args.length === 1) {
-      await saveThread(thread.threadID, { aiContinuous: false });
-      return reply(`${SYMBOLS.warn} Continuous chat is now ${toSansBold('OFF')} for this chat. Reply to ${aiName} to continue.`);
-    }
-
     const prompt = args.join(' ').trim();
-    return sendZukiResponse({ api, event, text: prompt, config, user, thread, reply, registerReply });
+    return sendZukiResponse({ api, event, text: prompt, config, user, reply, registerReply });
   },
-  async onReply({ api, event, body, config, user, thread, reply, registerReply }) {
+  async onReply({ api, event, body, config, user, reply, registerReply }) {
     const clean = String(body || '').trim();
     if (!clean) return false;
-    await sendZukiResponse({ api, event, text: clean, config, user, thread, reply, registerReply });
+    await sendZukiResponse({ api, event, text: clean, config, user, reply, registerReply });
     return true;
   },
 };

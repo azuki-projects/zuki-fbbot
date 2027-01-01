@@ -633,12 +633,11 @@
                 </div>
                 <div class="two-col">
                   <div class="field">
-                    <label for="ai-continuous-mode">Chat continuation mode</label>
-                    <select id="ai-continuous-mode">
-                      <option value="reply">Reply only (continue when replying to Zuki)</option>
-                      <option value="continuous">Continuous (keep chatting while active in GC)</option>
+                    <label for="ai-continuous-mode">Chat triggers</label>
+                    <select id="ai-continuous-mode" disabled>
+                      <option value="reply" selected>Command, reply to Zuki, or @mention only</option>
                     </select>
-                    <span class="field-hint">Users can also toggle per-chat with zuki auto on / off or clear memory with zuki clear.</span>
+                    <span class="field-hint">Zuki never talks on unrelated messages. Clear memory anytime with zuki clear.</span>
                   </div>
                   <div class="field">
                     <label for="ai-temperature">Creativity (temperature 0.0–1.5)</label>
