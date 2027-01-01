@@ -113,6 +113,24 @@ export async function addUserToGroup(api, userID, threadID) {
   }
 }
 
+export async function removeUserFromGroup(api, userID, threadID) {
+  if (!api || !userID || !threadID) {
+    return { ok: false, error: 'Missing user or thread ID.' };
+  }
+  if (typeof api.gcmember !== 'function') {
+    return { ok: false, error: 'ws3-fca API instance does not support gcmember.' };
+  }
+  try {
+    const res = await api.gcmember('remove', String(userID), String(threadID));
+    if (res && res.type === 'error_gc') {
+      return { ok: false, error: res.error || 'Could not remove user from group.' };
+    }
+    return { ok: true, result: res };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Could not remove user from group.' };
+  }
+}
+
 export async function getUserName(api, uid) {
   if (!api || !uid) return 'Messenger User';
   try {
