@@ -70,8 +70,13 @@ export async function searchItunes(query, limit = 5) {
 }
 
 export async function searchAudius(query, limit = 5) {
-  const clean = String(query || '').replace(/\s+by\s+/gi, ' ').replace(/\s+/g, ' ').trim();
-  if (!clean) return [];
+  const base = String(query || '').replace(/\s+by\s+/gi, ' ').replace(/\s+/g, ' ').trim();
+  if (!base) return [];
+  const stripped = base
+    .replace(/\b(full\s+song|full\s+track|full\s+audio|official\s+audio|official\s+video|music\s+video|lyrics?\s+video|lyrics?)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const clean = stripped || base;
   const safeLimit = Math.min(Math.max(Number(limit) || 5, 1), 15);
   const url = `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(clean)}&app_name=${AUDIUS_APP_NAME}`;
 

@@ -624,18 +624,8 @@ app.post('/api/song/send-test', requireAuth, async (req, res) => {
       await downloaded.cleanup();
     }
     if (sent) {
-      const mb = (downloaded.sizeBytes / (1024 * 1024)).toFixed(2);
-      const infoLines = [
-        `🎶 SONG INFO`,
-        `Title: ${cleanString(track.title || 'Song', 120)}`,
-        `Artist: ${cleanString(track.artist || 'Artist', 80)}`,
-        `Duration: ${formatTrackDuration(track.durationSec)}`,
-      ];
-      if (track.genre) infoLines.push(`Genre: ${cleanString(track.genre, 40)}`);
-      if (track.releaseYear) infoLines.push(`Year: ${cleanString(track.releaseYear, 8)}`);
-      infoLines.push(`Size: ${mb} MB`);
-      infoLines.push(`Source: ${cleanString(track.label || 'Full Track (Audius)', 40)}`);
-      await sendReply(botApi, { body: infoLines.join('\n') }, threadID);
+      const infoText = `🎵 ${cleanString(track.title || 'Song', 120)}\n⏱ ${formatTrackDuration(track.durationSec)}`;
+      await sendReply(botApi, { body: infoText }, threadID);
     }
     logger.success('song', `Sent test song "${track.title}" to thread ${threadID}.`);
     res.json({ ok: true, sizeBytes: downloaded.sizeBytes });
