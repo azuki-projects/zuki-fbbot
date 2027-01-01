@@ -34,7 +34,7 @@ const botConfigSchema = new mongoose.Schema(
     aiReplyLength: { type: String, default: 'short' },
     aiContinuousMode: { type: String, default: 'reply' },
     aiModel: { type: String, default: 'llama-3.3-70b-versatile' },
-    aiVoice: { type: String, default: 'hannah' },
+    aiVoice: { type: String, default: 'ava' },
     aiTemperature: { type: Number, default: 0.85 },
     aiApiKey: { type: String, default: '' },
     online: { type: Boolean, default: true },

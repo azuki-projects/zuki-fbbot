@@ -1,19 +1,11 @@
 import fs from 'node:fs';
 import { getStrictUserName } from '../utils/users.js';
 import { sendReply } from '../utils/messenger.js';
-import {
-  GROQ_TTS_VOICES,
-  generateZukiReply,
-  normalizeVoiceId,
-  resolveGroqApiKey,
-  synthesizeZukiVoiceToTemp,
-} from '../utils/zuki.js';
-import { buildCard, SYMBOLS } from '../utils/symbols.js';
-import { toSansBold, toSmallCaps } from '../utils/fonts.js';
+import { generateZukiReply, resolveGroqApiKey } from '../utils/zuki.js';
+import { normalizeTtsVoice, synthesizeVoiceToTemp } from '../utils/tts.js';
+import { SYMBOLS } from '../utils/symbols.js';
 
-const VALID_VOICE_IDS = new Set(GROQ_TTS_VOICES.map((v) => v.id));
-
-async function sendVzukiVoiceReply({ api, event, text, voiceOverride = '', config, user, reply, registerReply }) {
+async function sendVzukiVoiceReply({ api, event, text, config, user, reply, registerReply }) {
   const aiName = config?.aiName || 'Zuki';
   if (config?.aiEnabled === false) {
     return reply(`${SYMBOLS.warn} ${aiName} AI is currently disabled in the dashboard.`);
@@ -22,11 +14,12 @@ async function sendVzukiVoiceReply({ api, event, text, voiceOverride = '', confi
     return reply(`${SYMBOLS.warn} No Groq API key saved yet. Add it in the **Zuki AI** tab on the dashboard.`);
   }
 
-  const chosenVoice = normalizeVoiceId(voiceOverride || config?.aiVoice || 'hannah');
+  const chosenVoice = normalizeTtsVoice(config?.aiVoice || 'ava');
   const speakerName = await getStrictUserName(api, user.uid, {
     mentionName: user?.name,
   });
 
+  // Step 1: Generate 1-3 short spoken sentences with Groq (text)
   let replyText = '';
   try {
     const aiResult = await generateZukiReply({
@@ -43,13 +36,10 @@ async function sendVzukiVoiceReply({ api, event, text, voiceOverride = '', confi
     return reply(`${SYMBOLS.cross} ${aiName} hit an error: ${err?.message || 'Try again.'}`);
   }
 
+  // Step 2: Convert text to MP3 voice using separate msedge-tts package
   let tempAudio = null;
   try {
-    tempAudio = await synthesizeZukiVoiceToTemp({
-      config,
-      text: replyText,
-      voice: chosenVoice,
-    });
+    tempAudio = await synthesizeVoiceToTemp(replyText, chosenVoice);
     const audioStream = fs.createReadStream(tempAudio.filePath);
     audioStream.on('error', () => {});
     const sent = await sendReply(
@@ -64,7 +54,6 @@ async function sendVzukiVoiceReply({ api, event, text, voiceOverride = '', confi
     if (sent?.messageID) {
       registerReply(sent.messageID, {
         commandName: 'vzuki',
-        voice: chosenVoice,
         threadID: String(event.threadID),
       });
     }
@@ -80,61 +69,36 @@ export default {
   meta: {
     name: 'vzuki',
     aliases: ['vzki', 'voicezuki'],
-    usage: 'vzuki [voice] <message> | voices',
+    usage: 'vzuki <message>',
     role: 0,
     category: 'AI',
     cooldown: 3,
-    description: 'Voice version of Zuki using Groq TTS. Replies with a 1–3 sentence voice message in the chosen voice (no reactions).',
+    description: 'Uses Groq for 1–3 sentence text and msedge-tts for MP3 voice replies using the dashboard voice. No reactions.',
   },
   async execute({ api, event, args, config, user, displayPrefix, reply, registerReply }) {
     const aiName = config?.aiName || 'Zuki';
-    const sub = (args[0] || '').toLowerCase();
-
-    if (args.length === 0 || sub === 'voices' || sub === 'voice') {
-      const current = normalizeVoiceId(config?.aiVoice || 'hannah');
-      return reply(
-        buildCard({
-          title: `🎙 ${toSansBold(`${aiName.toUpperCase()} VOICES`)}`,
-          body: [
-            `${toSmallCaps('default')}: ${current}`,
-            ...GROQ_TTS_VOICES.map((v) => `${SYMBOLS.smallDot} ${v.id} — ${v.label}`),
-          ],
-          footer: `${displayPrefix}vzuki <msg> · ${displayPrefix}vzuki troy <msg>`,
-        })
-      );
-    }
-
-    let voiceOverride = '';
-    let messageParts = args;
-    if (VALID_VOICE_IDS.has(sub) && args.length > 1) {
-      voiceOverride = sub;
-      messageParts = args.slice(1);
-    }
-
-    const text = messageParts.join(' ').trim();
+    const text = args.join(' ').trim();
     if (!text) {
-      return reply(`${SYMBOLS.warn} Enter a message for ${aiName} to speak.`);
+      return reply(`${SYMBOLS.warn} Usage: ${displayPrefix}vzuki <message> (${aiName} uses the voice set on the dashboard.)`);
     }
 
     return sendVzukiVoiceReply({
       api,
       event,
       text,
-      voiceOverride,
       config,
       user,
       reply,
       registerReply,
     });
   },
-  async onReply({ api, event, body, session, config, user, reply, registerReply }) {
+  async onReply({ api, event, body, config, user, reply, registerReply }) {
     const clean = String(body || '').trim();
     if (!clean) return false;
     await sendVzukiVoiceReply({
       api,
       event,
       text: clean,
-      voiceOverride: session?.voice || '',
       config,
       user,
       reply,

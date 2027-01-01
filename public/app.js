@@ -859,7 +859,10 @@
     const select = $('ai-voice');
     if (!select) return;
     select.textContent = '';
-    const list = Array.isArray(voices) && voices.length > 0 ? voices : [{ id: 'hannah', label: 'Hannah (Female)' }];
+    const list =
+      Array.isArray(voices) && voices.length > 0
+        ? voices
+        : [{ id: 'ava', label: 'Ava (US Female — Warm & natural)' }];
     for (const v of list) {
       const opt = el('option', '', v.label || v.id);
       opt.value = v.id;
@@ -917,7 +920,7 @@
       const data = await api('/api/ai/config');
       aiPresets = data.presets || {};
       populateAiModels(data.models || [], data.ai?.aiModel || 'llama-3.3-70b-versatile');
-      populateAiVoices(data.voices || [], data.ai?.aiVoice || 'hannah');
+      populateAiVoices(data.voices || [], data.ai?.aiVoice || 'ava');
       applyAiState(data.ai);
     } catch (err) {
       showToast(err.message, 'error');
@@ -1018,12 +1021,15 @@
     btn.disabled = true;
     btn.textContent = 'Generating...';
     try {
+      const selectedVoice = $('ai-voice').value;
+      const aiLabel = $('ai-name').value.trim() || 'Zuki';
+      const isFilipinoBase = selectedVoice === 'blessica' || selectedVoice === 'angelo';
       const payload = {
-        voice: $('ai-voice').value,
-        text: `Hey! I am ${$('ai-name').value.trim() || 'Zuki'}. This voice is ready for Messenger.`,
+        voice: selectedVoice,
+        text: isFilipinoBase
+          ? `Kumusta! Ako si ${aiLabel}. Handa na ang boses ko para sa Messenger.`
+          : `Hey! I am ${aiLabel}. This voice is ready for Messenger.`,
       };
-      const typedKey = $('ai-api-key').value.trim();
-      if (typedKey) payload.apiKey = typedKey;
 
       const res = await fetch('/api/ai/voice-test', {
         method: 'POST',
@@ -1037,6 +1043,8 @@
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.error || `Voice test failed (${res.status}).`);
       }
+      const detectedLang = res.headers.get('X-Zuki-Language') || 'en';
+      const edgeVoice = res.headers.get('X-Zuki-Edge-Voice') || selectedVoice;
       const blob = await res.blob();
       if (currentVoiceObjectUrl) URL.revokeObjectURL(currentVoiceObjectUrl);
       currentVoiceObjectUrl = URL.createObjectURL(blob);
@@ -1044,7 +1052,7 @@
       audio.src = currentVoiceObjectUrl;
       $('ai-voice-player-box').classList.remove('hidden');
       audio.play().catch(() => {});
-      showToast(`Previewing voice "${$('ai-voice').value}".`, 'success');
+      showToast(`Previewing ${edgeVoice} (auto-lang: ${detectedLang}).`, 'success');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {

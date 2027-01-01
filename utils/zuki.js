@@ -1,24 +1,10 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 const REQUEST_TIMEOUT_MS = 25000;
 const MAX_THREADS = 300;
 const MAX_HISTORY_MESSAGES = 16;
 const SESSION_TTL_MS = 20 * 60 * 1000;
 
-export const GROQ_TTS_MODEL = 'canopylabs/orpheus-v1-english';
-export const GROQ_TTS_MAX_CHARS = 195;
-
-export const GROQ_TTS_VOICES = [
-  { id: 'hannah', label: 'Hannah (Female)' },
-  { id: 'autumn', label: 'Autumn (Female)' },
-  { id: 'diana', label: 'Diana (Female)' },
-  { id: 'austin', label: 'Austin (Male)' },
-  { id: 'daniel', label: 'Daniel (Male)' },
-  { id: 'troy', label: 'Troy (Male)' },
-];
+export const VOICE_REPLY_MAX_CHARS = 450;
 
 export const GROQ_DEFAULT_MODELS = [
   { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B Versatile (Recommended)' },
@@ -150,13 +136,7 @@ function stripReasoningBlocks(text) {
     .trim();
 }
 
-export function normalizeVoiceId(voiceId) {
-  const clean = String(voiceId || '').trim().toLowerCase();
-  const valid = GROQ_TTS_VOICES.some((v) => v.id === clean);
-  return valid ? clean : 'hannah';
-}
-
-export function trimToVoiceSentences(rawText, maxSentences = 3, maxChars = GROQ_TTS_MAX_CHARS) {
+export function trimToVoiceSentences(rawText, maxSentences = 3, maxChars = VOICE_REPLY_MAX_CHARS) {
   // Strip emojis, markdown formatting, and extra whitespace for clean spoken TTS
   let clean = stripReasoningBlocks(rawText)
     .replace(/\p{Extended_Pictographic}/gu, '')
@@ -227,10 +207,10 @@ export function buildZukiSystemPrompt({
     '- Never say "As an AI", "I am a language model", or robotic assistant phrases.',
     `- Never prefix your reply with "${aiName}:" or "[${aiName}]:". Just send what you would say.`,
     voiceMode
-      ? '- VOICE MESSAGE RULE: Reply in strictly 1 to 3 short spoken English sentences, UNDER 180 characters total. Plain spoken words only—NO emojis, NO markdown, NO lists.'
+      ? '- VOICE MESSAGE RULE: Reply in strictly 1 to 3 short, natural spoken sentences. Plain spoken words only—NO emojis, NO markdown, NO lists.'
       : `- ${lengthCfg.rule}`,
     voiceMode
-      ? '- Write naturally as if speaking aloud to a friend.'
+      ? '- Match the user language naturally (Tagalog/Taglish, English, or whatever language they use) and write as if speaking aloud to a friend.'
       : '- Match the user language/slang naturally (e.g., English, Taglish, casual chat) if they use it.'
   );
 
@@ -332,85 +312,6 @@ export async function fetchGroqModels(apiKey) {
   }
 }
 
-export async function generateZukiSpeech({ apiKey, text, voice = 'hannah' }) {
-  const cleanKey = String(apiKey || '').trim();
-  if (!cleanKey) {
-    throw new Error('Groq API key is not configured yet. Add it in the Zuki AI dashboard tab.');
-  }
-  const spokenText = trimToVoiceSentences(text, 3, GROQ_TTS_MAX_CHARS);
-  if (!spokenText) {
-    throw new Error('Nothing to speak.');
-  }
-  const chosenVoice = normalizeVoiceId(voice);
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  const startedAt = Date.now();
-  try {
-    const res = await fetch(`${GROQ_BASE_URL}/audio/speech`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cleanKey}`,
-      },
-      body: JSON.stringify({
-        model: GROQ_TTS_MODEL,
-        input: spokenText,
-        voice: chosenVoice,
-        response_format: 'wav',
-      }),
-      signal: controller.signal,
-    });
-
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      const msg = errData?.error?.message || `Groq voice error (${res.status}).`;
-      if (res.status === 401) throw new Error('Invalid Groq API key (401).');
-      if (res.status === 429) throw new Error('Groq rate limit reached (429). Wait a moment and try again.');
-      throw new Error(msg);
-    }
-
-    const buffer = Buffer.from(await res.arrayBuffer());
-    if (buffer.length < 100) {
-      throw new Error('Groq returned empty audio.');
-    }
-
-    return {
-      buffer,
-      contentType: 'audio/wav',
-      ext: 'wav',
-      voice: chosenVoice,
-      text: spokenText,
-      latencyMs: Date.now() - startedAt,
-    };
-  } catch (err) {
-    if (err?.name === 'AbortError') {
-      throw new Error('Groq voice generation timed out.');
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export async function synthesizeZukiVoiceToTemp({ config, text, voice = '', apiKeyOverride = '' }) {
-  const apiKey = String(apiKeyOverride || '').trim() || resolveGroqApiKey(config);
-  const chosenVoice = normalizeVoiceId(voice || config?.aiVoice || 'hannah');
-  const speech = await generateZukiSpeech({ apiKey, text, voice: chosenVoice });
-
-  const filePath = path.join(os.tmpdir(), `mintbot_vzuki_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.wav`);
-  await fs.promises.writeFile(filePath, speech.buffer);
-
-  return {
-    filePath,
-    sizeBytes: speech.buffer.length,
-    voice: speech.voice,
-    text: speech.text,
-    latencyMs: speech.latencyMs,
-    cleanup: () => fs.promises.unlink(filePath).catch(() => {}),
-  };
-}
-
 export async function generateZukiReply({
   config,
   threadID,
@@ -467,11 +368,11 @@ export async function generateZukiReply({
     apiKey,
     model: config?.aiModel || 'llama-3.3-70b-versatile',
     messages: apiMessages,
-    maxTokens: voiceMode ? 110 : lengthCfg.maxTokens,
+    maxTokens: voiceMode ? 180 : lengthCfg.maxTokens,
     temperature: config?.aiTemperature ?? 0.85,
   });
 
-  const finalText = voiceMode ? trimToVoiceSentences(result.text, 3, GROQ_TTS_MAX_CHARS) : result.text;
+  const finalText = voiceMode ? trimToVoiceSentences(result.text, 3, VOICE_REPLY_MAX_CHARS) : result.text;
 
   if (saveToMemory) {
     session.messages.push(
