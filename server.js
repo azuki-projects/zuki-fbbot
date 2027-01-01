@@ -35,9 +35,12 @@ import {
 import {
   AI_PERSONALITY_PRESETS,
   GROQ_DEFAULT_MODELS,
+  GROQ_TTS_VOICES,
   fetchGroqModels,
   generateZukiReply,
+  generateZukiSpeech,
   maskApiKey,
+  normalizeVoiceId,
   resolveGroqApiKey,
 } from './utils/zuki.js';
 import { sendReply } from './utils/messenger.js';
@@ -160,6 +163,7 @@ function sanitizeAiConfig(config) {
     aiReplyLength: ['short', 'balanced', 'long'].includes(config.aiReplyLength) ? config.aiReplyLength : 'short',
     aiContinuousMode: config.aiContinuousMode === 'continuous' ? 'continuous' : 'reply',
     aiModel: config.aiModel || 'llama-3.3-70b-versatile',
+    aiVoice: normalizeVoiceId(config.aiVoice || 'hannah'),
     aiTemperature: Number.isFinite(Number(config.aiTemperature)) ? Number(config.aiTemperature) : 0.85,
     hasAiApiKey: Boolean(resolvedKey),
     aiApiKeyHint: maskApiKey(resolvedKey),
@@ -565,6 +569,7 @@ app.get('/api/ai/config', requireAuth, async (req, res) => {
     res.json({
       ai: sanitizeAiConfig(config),
       models: GROQ_DEFAULT_MODELS,
+      voices: GROQ_TTS_VOICES,
       presets: AI_PERSONALITY_PRESETS,
     });
   } catch (err) {
@@ -592,6 +597,9 @@ app.post('/api/ai/config', requireAuth, async (req, res) => {
       if (/^[a-zA-Z0-9._:/-]+$/.test(cleanModel)) {
         patch.aiModel = cleanModel;
       }
+    }
+    if (typeof body.aiVoice === 'string' && body.aiVoice.trim()) {
+      patch.aiVoice = normalizeVoiceId(body.aiVoice);
     }
     if (body.aiTemperature !== undefined) {
       const t = Number(body.aiTemperature);
@@ -674,6 +682,27 @@ app.post('/api/ai/test', requireAuth, async (req, res) => {
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(400).json({ error: err?.message || 'Groq test failed.' });
+  }
+});
+
+app.post('/api/ai/voice-test', requireAuth, async (req, res) => {
+  try {
+    const config = await getConfig();
+    const body = req.body || {};
+    const typedKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    const apiKey = typedKey || resolveGroqApiKey(config);
+    const voice = normalizeVoiceId(body.voice || config.aiVoice || 'hannah');
+    const text = cleanString(
+      String(body.text || `Hey! This is ${config.aiName || 'Zuki'} testing voice playback.`),
+      220
+    );
+    const speech = await generateZukiSpeech({ apiKey, text, voice });
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Zuki-Voice', speech.voice);
+    res.send(speech.buffer);
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Groq voice test failed.' });
   }
 });
 

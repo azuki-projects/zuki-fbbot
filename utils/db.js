@@ -131,6 +131,7 @@ export async function saveConfig(patch) {
     'aiReplyLength',
     'aiContinuousMode',
     'aiModel',
+    'aiVoice',
     'aiTemperature',
     'aiApiKey',
     'online',

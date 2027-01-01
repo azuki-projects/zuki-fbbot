@@ -690,6 +690,16 @@
                     <button type="button" id="ai-refresh-models-btn" class="btn btn-secondary">Refresh models</button>
                   </div>
                 </div>
+                <div class="field">
+                  <label for="ai-voice">Voice for vzuki (Groq Orpheus TTS · 1–3 short sentences)</label>
+                  <div class="field-row">
+                    <select id="ai-voice">
+                      <option value="hannah">Hannah (Female)</option>
+                    </select>
+                    <button type="button" id="ai-voice-test-btn" class="btn btn-secondary">Test voice</button>
+                  </div>
+                  <span class="field-hint">Users can also override per message: vzuki troy hello everyone.</span>
+                </div>
               </div>
 
               <div class="form-footer">
@@ -717,6 +727,9 @@
               <div id="ai-test-output-box" class="event-preview-box hidden">
                 <div class="event-preview-label">Response</div>
                 <div id="ai-test-output" class="event-preview-text"></div>
+              </div>
+              <div id="ai-voice-player-box" class="song-player-wrap hidden">
+                <audio id="ai-voice-audio" controls preload="none"></audio>
               </div>
             </div>
           </section>

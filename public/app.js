@@ -853,6 +853,20 @@
   }
 
   let aiPresets = {};
+  let currentVoiceObjectUrl = '';
+
+  function populateAiVoices(voices, selectedId) {
+    const select = $('ai-voice');
+    if (!select) return;
+    select.textContent = '';
+    const list = Array.isArray(voices) && voices.length > 0 ? voices : [{ id: 'hannah', label: 'Hannah (Female)' }];
+    for (const v of list) {
+      const opt = el('option', '', v.label || v.id);
+      opt.value = v.id;
+      if (v.id === selectedId) opt.selected = true;
+      select.appendChild(opt);
+    }
+  }
 
   function populateAiModels(models, selectedId) {
     const select = $('ai-model');
@@ -886,6 +900,7 @@
     $('ai-continuous-mode').value = 'reply';
     $('ai-temperature').value = String(ai.aiTemperature ?? 0.85);
     $('ai-personality').value = ai.aiPersonality || '';
+    if ($('ai-voice') && ai.aiVoice) $('ai-voice').value = ai.aiVoice;
     $('ai-api-key').value = '';
 
     if (ai.hasAiApiKey) {
@@ -902,6 +917,7 @@
       const data = await api('/api/ai/config');
       aiPresets = data.presets || {};
       populateAiModels(data.models || [], data.ai?.aiModel || 'llama-3.3-70b-versatile');
+      populateAiVoices(data.voices || [], data.ai?.aiVoice || 'hannah');
       applyAiState(data.ai);
     } catch (err) {
       showToast(err.message, 'error');
@@ -919,6 +935,7 @@
         aiTemperature: Number($('ai-temperature').value),
         aiPersonality: $('ai-personality').value.trim(),
         aiModel: $('ai-model').value,
+        aiVoice: $('ai-voice').value,
       };
       const typedKey = $('ai-api-key').value.trim();
       if (typedKey) payload.aiApiKey = typedKey;
@@ -993,6 +1010,46 @@
     } finally {
       btn.disabled = false;
       btn.textContent = 'Test Zuki';
+    }
+  }
+
+  async function testAiVoice() {
+    const btn = $('ai-voice-test-btn');
+    btn.disabled = true;
+    btn.textContent = 'Generating...';
+    try {
+      const payload = {
+        voice: $('ai-voice').value,
+        text: `Hey! I am ${$('ai-name').value.trim() || 'Zuki'}. This voice is ready for Messenger.`,
+      };
+      const typedKey = $('ai-api-key').value.trim();
+      if (typedKey) payload.apiKey = typedKey;
+
+      const res = await fetch('/api/ai/voice-test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Voice test failed (${res.status}).`);
+      }
+      const blob = await res.blob();
+      if (currentVoiceObjectUrl) URL.revokeObjectURL(currentVoiceObjectUrl);
+      currentVoiceObjectUrl = URL.createObjectURL(blob);
+      const audio = $('ai-voice-audio');
+      audio.src = currentVoiceObjectUrl;
+      $('ai-voice-player-box').classList.remove('hidden');
+      audio.play().catch(() => {});
+      showToast(`Previewing voice "${$('ai-voice').value}".`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Test voice';
     }
   }
 
@@ -1421,6 +1478,7 @@
   $('ai-form').addEventListener('submit', saveAiConfig);
   $('ai-save-top-btn').addEventListener('click', () => saveAiConfig());
   $('ai-refresh-models-btn').addEventListener('click', refreshAiModels);
+  $('ai-voice-test-btn').addEventListener('click', testAiVoice);
   $('ai-clear-key-btn').addEventListener('click', clearAiKey);
   $('ai-test-form').addEventListener('submit', runAiTest);
   document.querySelectorAll('[data-ai-preset]').forEach((btn) => {

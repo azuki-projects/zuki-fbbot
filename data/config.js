@@ -23,6 +23,7 @@ export const DEFAULT_CONFIG = {
   aiReplyLength: 'short',
   aiContinuousMode: 'reply',
   aiModel: 'llama-3.3-70b-versatile',
+  aiVoice: 'hannah',
   aiTemperature: 0.85,
   aiApiKey: '',
   online: true,
