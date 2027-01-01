@@ -240,22 +240,25 @@ export default {
       return reply(`${SYMBOLS.check} Updated ${pet.emoji} ${pet.name}'s motto!`);
     }
 
-    // Upgrade stat
+    // Upgrade stat (supports hp/atk/def/spd or 1/2/3/4)
     if (sub === 'upgrade' || sub === 'up') {
-      const stat = (args[1] || '').toLowerCase();
+      const statMap = { '1': 'hp', '2': 'atk', '3': 'def', '4': 'spd', hp: 'hp', atk: 'atk', def: 'def', spd: 'spd' };
+      const stat = statMap[(args[1] || '').toLowerCase()] || '';
       const upgrades = { hp: 0, atk: 0, def: 0, spd: 0, ...(pet.upgrades || {}) };
-      if (!['hp', 'atk', 'def', 'spd'].includes(stat)) {
-        return reply(buildCard({
+      if (!stat) {
+        const sent = await reply(buildCard({
           title: `⬆ ${toSansBold('PET UPGRADES')}`,
-          subtitle: `Balance: ${formatMoney(user.balance || 0)}`,
+          subtitle: `Balance: ${toSansBold(formatMoney(user.balance || 0))}`,
           body: [
-            `❤️ HP (+18): ${formatMoney(getPetUpgradeCost(upgrades.hp))} [Lv.${upgrades.hp}]`,
-            `⚔ ATK (+4): ${formatMoney(getPetUpgradeCost(upgrades.atk))} [Lv.${upgrades.atk}]`,
-            `🛡 DEF (+3): ${formatMoney(getPetUpgradeCost(upgrades.def))} [Lv.${upgrades.def}]`,
-            `⚡ SPD (+3): ${formatMoney(getPetUpgradeCost(upgrades.spd))} [Lv.${upgrades.spd}]`,
+            `${toSansBold('1.')} ❤️ HP (+18): ${formatMoney(getPetUpgradeCost(upgrades.hp))} [Lv.${upgrades.hp}]`,
+            `${toSansBold('2.')} ⚔ ATK (+4): ${formatMoney(getPetUpgradeCost(upgrades.atk))} [Lv.${upgrades.atk}]`,
+            `${toSansBold('3.')} 🛡 DEF (+3): ${formatMoney(getPetUpgradeCost(upgrades.def))} [Lv.${upgrades.def}]`,
+            `${toSansBold('4.')} ⚡ SPD (+3): ${formatMoney(getPetUpgradeCost(upgrades.spd))} [Lv.${upgrades.spd}]`,
           ],
-          footer: `${p}pet upgrade <hp|atk|def|spd>`,
+          footer: `Reply: upgrade <1-4> (or just 1-4) · view · train · feed`,
         }));
+        if (sent?.messageID) registerReply(sent.messageID, { commandName: 'pet', mode: 'upgrade', ownerUid: String(user.uid) });
+        return sent;
       }
       const cost = getPetUpgradeCost(upgrades[stat]);
       if ((user.balance || 0) < cost) {
@@ -271,7 +274,9 @@ export default {
         saveUser(user.uid, { balance: (user.balance || 0) - cost }),
         saveGarden(user.uid, { pet: updated }),
       ]);
-      return reply(`${SYMBOLS.check} Upgraded ${updated.emoji} ${updated.name}'s ${stat.toUpperCase()} by +${gains[stat]} (now ${updated[stat]}) for ${formatMoney(cost)}! Power: ⚡${getPetPower(updated)}`);
+      const sent = await reply(`${SYMBOLS.check} Upgraded ${updated.emoji} ${toSansBold(updated.name)}'s ${stat.toUpperCase()} by +${gains[stat]} (now ${updated[stat]}) for ${formatMoney(cost)}! Power: ⚡${getPetPower(updated)}\nReply: 1-4 · view · train · duel`);
+      if (sent?.messageID) registerReply(sent.messageID, { commandName: 'pet', mode: 'upgrade', ownerUid: String(user.uid) });
+      return sent;
     }
 
     // Feed quick treat
@@ -333,12 +338,12 @@ export default {
       if (!event.isGroup) {
         return reply(`${SYMBOLS.warn} Pet duels only work inside a group chat!`);
       }
-      const targetInfo = resolveTargetUid({ event, args, user, allowSelf: false });
+      const targetInfo = resolveTargetUid({ event, args: args.slice(1), user, allowSelf: false, preferReply: true });
       const targetUid = targetInfo.uid;
       if (!targetUid || String(targetUid) === String(user.uid)) {
-        return reply(`Usage: ${p}pet duel <@user> [betAmount]`);
+        return reply(`Usage: reply to someone with ${p}pet duel [bet] OR ${p}pet duel <@user> [bet]`);
       }
-      const rawBet = args.find((a) => /^\d+$/.test(a));
+      const rawBet = args.slice(1).find((a) => /^\d+$/.test(a) && a !== targetUid && a.length < 10);
       const bet = rawBet ? Math.max(0, Math.floor(Number(rawBet))) : 0;
       if (bet > 0 && (user.balance || 0) < bet) {
         return reply(`${SYMBOLS.cross} You don't have ${formatMoney(bet)} for this wager.`);
@@ -383,7 +388,22 @@ export default {
 
     return reply(renderPetHelp(p));
   },
-  async onReply({ event, body, session, reply }) {
+  async onReply({ api, event, body, session, user, displayPrefix, reply, registerReply }) {
+    if (session?.mode === 'upgrade') {
+      if (session.ownerUid && String(event.senderID || '') !== session.ownerUid) return false;
+      const clean = String(body || '').trim();
+      const tokens = clean.split(/\s+/).filter(Boolean);
+      const first = (tokens[0] || '').toLowerCase();
+      if (/^[1-4]$/.test(first)) {
+        await this.execute({ api, event, args: ['upgrade', first], user, displayPrefix, reply, registerReply });
+        return true;
+      }
+      if (['upgrade', 'up', 'view', 'stats', 'feed', 'play', 'train', 'heal', 'lb', 'help'].includes(first)) {
+        await this.execute({ api, event, args: tokens, user, displayPrefix, reply, registerReply });
+        return true;
+      }
+      return false;
+    }
     if (session?.mode !== 'duel' || session.done) return false;
     const replyUid = String(event.senderID || '');
     if (replyUid !== session.targetUid) return false;
