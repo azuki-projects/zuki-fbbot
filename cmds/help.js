@@ -15,8 +15,10 @@ function renderOverview(commands, p, userRole) {
   const cats = getCategories(commands);
   const body = [];
   cats.forEach(([category, list], idx) => {
+    const preview = list.slice(0, 8).map((c) => `${p}${c.name}`).join(` ${SYMBOLS.smallDot} `);
+    const more = list.length > 8 ? ` (+${list.length - 8} more)` : '';
     body.push(`${idx + 1}. ${SYMBOLS.diamond} ${toSansBold(category)} (${list.length})`);
-    body.push(`   ${list.map((c) => `${p}${c.name}`).join(` ${SYMBOLS.smallDot} `)}`);
+    body.push(`   ${preview}${more}`);
   });
 
   return buildCard({
@@ -27,18 +29,30 @@ function renderOverview(commands, p, userRole) {
   });
 }
 
-function renderCategory(categoryName, list, p) {
+function renderCategory(categoryName, list, p, page = 1) {
+  const pageSize = 10;
+  const totalPages = Math.max(1, Math.ceil(list.length / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const slice = list.slice((safePage - 1) * pageSize, safePage * pageSize);
+
   const body = treeList(
-    list.map(
+    slice.map(
       (c) =>
         `${toSansBold(p + c.name)} ${ARROWS.rightThin} ${c.description}\n   ${SYMBOLS.info} ${p}${c.usage} ${SYMBOLS.smallDot} ${c.cooldown}s ${SYMBOLS.smallDot} ${roleLabel(c.role)}`
     )
   );
-  return buildCard({
-    title: `${SYMBOLS.diamond} ${toSansBold(categoryName.toUpperCase())} (${list.length})`,
-    body,
-    footer: `Reply: <command> (inspect) ${SYMBOLS.smallDot} menu (back)`,
-  });
+  return {
+    page: safePage,
+    totalPages,
+    text: buildCard({
+      title: `${SYMBOLS.diamond} ${toSansBold(categoryName.toUpperCase())} (${list.length})`,
+      subtitle: totalPages > 1 ? `${toSmallCaps('page')} ${safePage}/${totalPages}` : '',
+      body,
+      footer: totalPages > 1
+        ? `Reply: next ${SYMBOLS.smallDot} prev ${SYMBOLS.smallDot} <cmd> ${SYMBOLS.smallDot} menu`
+        : `Reply: <command> (inspect) ${SYMBOLS.smallDot} menu (back)`,
+    }),
+  };
 }
 
 function renderDetail(target, p, userRole) {
@@ -126,7 +140,10 @@ export default {
       } else {
         const byCat = commands.filter((c) => c.category.toLowerCase() === sub);
         if (byCat.length > 0) {
-          text = renderCategory(byCat[0].category, byCat, p);
+          const catPage = /^\d+$/.test(args[1] || '') ? parseInt(args[1], 10) : 1;
+          const catRes = renderCategory(byCat[0].category, byCat, p, catPage);
+          text = catRes.text;
+          session = { commandName: 'help', mode: 'category', category: byCat[0].category, page: catRes.page, totalPages: catRes.totalPages };
         } else {
           return reply(`${SYMBOLS.cross} No command or category matched "${sub}". Try ${p}help search ${sub}`);
         }
@@ -152,21 +169,27 @@ export default {
       const res = renderPage(commands, 1, p);
       text = res.text;
       nextSession = { commandName: 'help', mode: 'page', page: res.page, totalPages: res.totalPages };
-    } else if (input === 'next' && session.mode === 'page') {
-      const next = (session.page || 1) >= (session.totalPages || 1) ? 1 : (session.page || 1) + 1;
+    } else if ((input === 'next' || input === 'prev') && session.mode === 'page') {
+      const delta = input === 'next' ? 1 : -1;
+      const total = session.totalPages || 1;
+      const next = ((session.page || 1) - 1 + delta + total) % total + 1;
       const res = renderPage(commands, next, p);
       text = res.text;
       nextSession = { commandName: 'help', mode: 'page', page: res.page, totalPages: res.totalPages };
-    } else if (input === 'prev' && session.mode === 'page') {
-      const prev = (session.page || 1) <= 1 ? session.totalPages || 1 : (session.page || 1) - 1;
-      const res = renderPage(commands, prev, p);
-      text = res.text;
-      nextSession = { commandName: 'help', mode: 'page', page: res.page, totalPages: res.totalPages };
+    } else if ((input === 'next' || input === 'prev') && session.mode === 'category' && session.category) {
+      const list = commands.filter((c) => c.category === session.category);
+      const delta = input === 'next' ? 1 : -1;
+      const total = session.totalPages || 1;
+      const next = ((session.page || 1) - 1 + delta + total) % total + 1;
+      const catRes = renderCategory(session.category, list, p, next);
+      text = catRes.text;
+      nextSession = { commandName: 'help', mode: 'category', category: session.category, page: catRes.page, totalPages: catRes.totalPages };
     } else if (/^\d+$/.test(input)) {
       const idx = parseInt(input, 10) - 1;
       if (cats[idx]) {
-        text = renderCategory(cats[idx][0], cats[idx][1], p);
-        nextSession = { commandName: 'help', mode: 'category', page: 1 };
+        const catRes = renderCategory(cats[idx][0], cats[idx][1], p, 1);
+        text = catRes.text;
+        nextSession = { commandName: 'help', mode: 'category', category: cats[idx][0], page: catRes.page, totalPages: catRes.totalPages };
       }
     } else {
       const target = getCommand(input);
@@ -176,7 +199,9 @@ export default {
         const byCat = commands.find((c) => c.category.toLowerCase() === input);
         if (byCat) {
           const list = commands.filter((c) => c.category === byCat.category);
-          text = renderCategory(byCat.category, list, p);
+          const catRes = renderCategory(byCat.category, list, p, 1);
+          text = catRes.text;
+          nextSession = { commandName: 'help', mode: 'category', category: byCat.category, page: catRes.page, totalPages: catRes.totalPages };
         }
       }
     }
