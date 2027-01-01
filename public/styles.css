@@ -988,6 +988,38 @@ select:focus {
   color: var(--ink);
 }
 
+/* Song Test */
+.song-player-wrap {
+  padding: 16px 24px 20px;
+}
+
+.song-player-wrap audio {
+  width: 100%;
+  height: 40px;
+}
+
+.song-track-cell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.song-art {
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+
+.song-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* Responsive */
 @media (max-width: 1024px) {
   .metric-grid {

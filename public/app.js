@@ -16,6 +16,7 @@
     category: 'Geography',
   };
   let allLogs = [];
+  let currentAudioObjectUrl = '';
   let sseSource = null;
   let pollTimer = null;
   let toastTimer = null;
@@ -25,6 +26,7 @@
     setup: 'Bot Setup',
     commands: 'Commands',
     quizzes: 'Quizzes',
+    songtest: 'Song Test',
     bans: 'Ban List',
     economy: 'Economy & Groups',
     console: 'Live Console',
@@ -470,9 +472,6 @@
       mcpServers: {
         'messenger-bot-quiz': {
           url: `${window.location.origin}/mcp`,
-          headers: {
-            Authorization: 'Bearer <YOUR_MCP_API_KEY>',
-          },
         },
       },
     };
@@ -577,6 +576,112 @@
       renderQuizzes();
     } catch (err) {
       showToast(err.message, 'error');
+    }
+  }
+
+  function formatTrackTime(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+  }
+
+  async function previewSongTrack(track) {
+    try {
+      showToast(`Loading preview for "${track.title}"...`, 'info');
+      const res = await fetch('/api/song/stream', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ track }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Preview failed (${res.status}).`);
+      }
+      const blob = await res.blob();
+      if (currentAudioObjectUrl) URL.revokeObjectURL(currentAudioObjectUrl);
+      currentAudioObjectUrl = URL.createObjectURL(blob);
+
+      const audio = $('song-audio');
+      audio.src = currentAudioObjectUrl;
+      $('song-player-title').textContent = `${track.title} — ${track.artist}`;
+      $('song-player-meta').textContent = `${track.label} · ${formatTrackTime(track.durationSec)}`;
+      $('song-player-panel').classList.remove('hidden');
+      audio.play().catch(() => {});
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function sendTestSong(track) {
+    const threadID = $('song-thread-id').value.trim();
+    if (!threadID) {
+      showToast('Enter a GC Thread ID first to send a test song.', 'error');
+      $('song-thread-id').focus();
+      return;
+    }
+    try {
+      showToast(`Sending "${track.title}" to ${threadID}...`, 'info');
+      const res = await api('/api/song/send-test', {
+        method: 'POST',
+        body: { threadID, track },
+      });
+      const mb = ((res.sizeBytes || 0) / (1024 * 1024)).toFixed(2);
+      showToast(`Sent "${track.title}" (${mb} MB) to ${threadID}.`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function renderSongResults(results) {
+    $('song-result-count').textContent = String((results || []).length);
+    const tbody = $('song-results-body');
+    tbody.textContent = '';
+
+    if (!results || results.length === 0) {
+      const tr = el('tr');
+      const td = el('td', 'empty-cell', 'No matching songs found.');
+      td.colSpan = 4;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const track of results) {
+      const tr = el('tr');
+      const infoTd = el('td');
+      const wrap = el('div', 'song-track-cell');
+      if (track.artworkUrl) {
+        const img = el('img', 'song-art');
+        img.src = track.artworkUrl;
+        img.alt = '';
+        wrap.appendChild(img);
+      }
+      const meta = el('div');
+      meta.appendChild(el('div', 'cell-primary', track.title));
+      meta.appendChild(el('div', 'cell-sub', track.album ? `${track.artist} · ${track.album}` : track.artist));
+      wrap.appendChild(meta);
+      infoTd.appendChild(wrap);
+      tr.appendChild(infoTd);
+
+      tr.appendChild(el('td', 'mono', track.label || track.source));
+      tr.appendChild(el('td', 'num mono', formatTrackTime(track.durationSec)));
+
+      const actTd = el('td', 'num');
+      const acts = el('div', 'song-actions');
+      const playBtn = el('button', 'btn btn-secondary btn-sm', 'Preview');
+      playBtn.type = 'button';
+      playBtn.addEventListener('click', () => previewSongTrack(track));
+      const sendBtn = el('button', 'btn btn-primary btn-sm', 'Send to GC');
+      sendBtn.type = 'button';
+      sendBtn.addEventListener('click', () => sendTestSong(track));
+      acts.appendChild(playBtn);
+      acts.appendChild(sendBtn);
+      actTd.appendChild(acts);
+      tr.appendChild(actTd);
+
+      tbody.appendChild(tr);
     }
   }
 
@@ -970,6 +1075,29 @@
       $('appstate-file-note').textContent = `Loaded ${file.name}. Click Save configuration to store it.`;
     } catch {
       showToast('Could not read file.', 'error');
+    }
+  });
+
+  $('song-search-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const query = $('song-query').value.trim();
+    const source = $('song-source').value;
+    if (!query) return;
+    const btn = $('song-search-btn');
+    btn.disabled = true;
+    btn.textContent = 'Searching...';
+    try {
+      const res = await api('/api/song/search', {
+        method: 'POST',
+        body: { query, source },
+      });
+      renderSongResults(res.results || []);
+      showToast(`Found ${(res.results || []).length} track(s).`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Search';
     }
   });
 

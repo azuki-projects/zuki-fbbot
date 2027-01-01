@@ -1,6 +1,9 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import express from 'express';
 import {
   connectDatabase,
@@ -23,6 +26,13 @@ import {
 } from './utils/db.js';
 import { QUIZ_JSON_SKELETON } from './data/quizzes.js';
 import { handleMcpJsonRpc, MCP_SERVER_INFO, MCP_TOOLS } from './mcp/quizTools.js';
+import {
+  downloadTrackToTemp,
+  fetchTrackAudioResponse,
+  formatTrackDuration,
+  searchSongs,
+} from './utils/music.js';
+import { sendReply } from './utils/messenger.js';
 import { logger, logBus } from './utils/logger.js';
 import {
   cleanString,
@@ -33,7 +43,7 @@ import {
   summarizeAppState,
 } from './utils/validator.js';
 import { getCommandList, loadCommands } from './handlers/commandHandler.js';
-import { getBotStatus, restartBot, startBot, stopBot } from './handlers/botManager.js';
+import { getBotApi, getBotStatus, restartBot, startBot, stopBot } from './handlers/botManager.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
@@ -51,7 +61,7 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'"
+    "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://*.mzstatic.com https://*.audius.co https://*.apple.com; media-src 'self' blob:; connect-src 'self'; base-uri 'self'; form-action 'self'"
   );
   next();
 });
@@ -115,25 +125,6 @@ function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Authentication required.' });
   }
   next();
-}
-
-function requireMcpAuth(req, res, next) {
-  const token = extractBearer(req);
-  if (!token) {
-    return res.status(401).json({ error: 'MCP Bearer token required.' });
-  }
-  const envKey = (process.env.MCP_API_KEY || '').trim();
-  if (envKey) {
-    const a = Buffer.from(token, 'utf8');
-    const b = Buffer.from(envKey, 'utf8');
-    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
-      return next();
-    }
-  }
-  if (verifySessionToken(token)) {
-    return next();
-  }
-  return res.status(401).json({ error: 'Invalid MCP Bearer token.' });
 }
 
 // Salted scrypt hash for dashboard admin passcode (no env var required)
@@ -533,8 +524,8 @@ app.delete('/api/quizzes/:id', requireAuth, async (req, res) => {
   }
 });
 
-// MCP JSON-RPC 2.0 endpoint for AI quiz management
-app.get('/mcp', requireMcpAuth, (req, res) => {
+// MCP JSON-RPC 2.0 endpoint for AI quiz management (no API key required)
+app.get('/mcp', (req, res) => {
   res.json({
     server: MCP_SERVER_INFO,
     transport: 'streamable-http',
@@ -543,7 +534,7 @@ app.get('/mcp', requireMcpAuth, (req, res) => {
   });
 });
 
-app.post('/mcp', requireMcpAuth, async (req, res) => {
+app.post('/mcp', async (req, res) => {
   try {
     if (Array.isArray(req.body)) {
       const responses = [];
@@ -564,6 +555,92 @@ app.post('/mcp', requireMcpAuth, async (req, res) => {
       id: null,
       error: { code: -32603, message: err?.message || 'Internal MCP error.' },
     });
+  }
+});
+
+app.post('/api/song/search', requireAuth, async (req, res) => {
+  try {
+    const query = cleanString(String(req.body?.query || ''), 120);
+    const source = ['audius', 'itunes', 'auto'].includes(String(req.body?.source || '').toLowerCase())
+      ? String(req.body.source).toLowerCase()
+      : 'audius';
+    if (!query) {
+      return res.status(400).json({ error: 'Enter a song title or artist name.' });
+    }
+    const results = await searchSongs(query, { source, limit: 10 });
+    res.json({ ok: true, results });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Song search failed.' });
+  }
+});
+
+app.post('/api/song/stream', requireAuth, async (req, res) => {
+  try {
+    const track = req.body?.track;
+    if (!track || typeof track !== 'object') {
+      return res.status(400).json({ error: 'Missing track payload.' });
+    }
+    const upstream = await fetchTrackAudioResponse(track);
+    const contentType = upstream.headers.get('content-type') || track.contentType || 'audio/mpeg';
+    res.setHeader('Content-Type', contentType.includes('m4') ? 'audio/mp4' : 'audio/mpeg');
+    res.setHeader('Cache-Control', 'no-store');
+    await pipeline(Readable.fromWeb(upstream.body), res);
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(400).json({ error: err?.message || 'Could not stream audio preview.' });
+    }
+  }
+});
+
+app.post('/api/song/send-test', requireAuth, async (req, res) => {
+  try {
+    const threadID = cleanString(String(req.body?.threadID || ''), 30);
+    const track = req.body?.track;
+    if (!isValidUid(threadID)) {
+      return res.status(400).json({ error: 'Provide a valid numeric Facebook Thread ID.' });
+    }
+    if (!track || typeof track !== 'object' || !track.streamUrl) {
+      return res.status(400).json({ error: 'Select a track to send.' });
+    }
+    const botApi = getBotApi();
+    if (!botApi) {
+      return res.status(400).json({ error: 'Start the bot first before sending a test song to a GC.' });
+    }
+    const downloaded = await downloadTrackToTemp(track);
+    let sent = false;
+    try {
+      const audioStream = fs.createReadStream(downloaded.filePath);
+      audioStream.on('error', () => {});
+      await sendReply(
+        botApi,
+        {
+          body: '',
+          attachment: audioStream,
+        },
+        threadID
+      );
+      sent = true;
+    } finally {
+      await downloaded.cleanup();
+    }
+    if (sent) {
+      const mb = (downloaded.sizeBytes / (1024 * 1024)).toFixed(2);
+      const infoLines = [
+        `🎶 SONG INFO`,
+        `Title: ${cleanString(track.title || 'Song', 120)}`,
+        `Artist: ${cleanString(track.artist || 'Artist', 80)}`,
+        `Duration: ${formatTrackDuration(track.durationSec)}`,
+      ];
+      if (track.genre) infoLines.push(`Genre: ${cleanString(track.genre, 40)}`);
+      if (track.releaseYear) infoLines.push(`Year: ${cleanString(track.releaseYear, 8)}`);
+      infoLines.push(`Size: ${mb} MB`);
+      infoLines.push(`Source: ${cleanString(track.label || 'Full Track (Audius)', 40)}`);
+      await sendReply(botApi, { body: infoLines.join('\n') }, threadID);
+    }
+    logger.success('song', `Sent test song "${track.title}" to thread ${threadID}.`);
+    res.json({ ok: true, sizeBytes: downloaded.sizeBytes });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Failed to send test song.' });
   }
 });
 

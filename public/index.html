@@ -63,6 +63,7 @@
           <button type="button" class="nav-item" data-view="setup">Bot Setup</button>
           <button type="button" class="nav-item" data-view="commands">Commands</button>
           <button type="button" class="nav-item" data-view="quizzes">Quizzes</button>
+          <button type="button" class="nav-item" data-view="songtest">Song Test</button>
           <button type="button" class="nav-item" data-view="bans">Ban List</button>
           <button type="button" class="nav-item" data-view="economy">Economy &amp; Groups</button>
           <button type="button" class="nav-item" data-view="console">Live Console</button>
@@ -559,7 +560,7 @@
               </div>
               <pre id="mcp-config-preview" class="code-box mono"></pre>
               <p class="field-hint quiz-hint">
-                Connect any MCP-compatible AI client via HTTP (<code>/mcp</code>) or stdio (<code>node mcp/stdio.js</code>). Set <code>MCP_API_KEY</code> in your server environment for external Bearer auth. Tools: <code>get_quiz_schema</code>, <code>add_quizzes</code>, <code>list_quizzes</code>, <code>get_quiz_stats</code>, <code>delete_quiz</code>.
+                Connect any MCP-compatible AI client via HTTP (<code>/mcp</code>) or stdio (<code>node mcp/stdio.js</code>) — no API key required. Tools: <code>get_quiz_schema</code>, <code>add_quizzes</code>, <code>list_quizzes</code>, <code>get_quiz_stats</code>, <code>delete_quiz</code>.
               </p>
             </div>
 
@@ -582,6 +583,66 @@
                   </thead>
                   <tbody id="quizzes-table-body">
                     <tr><td colspan="5" class="empty-cell">Loading quizzes...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Song Test View -->
+          <section id="view-songtest" class="view">
+            <div class="section-head">
+              <div>
+                <h1 class="page-title">Song test</h1>
+                <p class="page-subtitle">
+                  Test free, no-login full tracks (Audius by default), preview audio in the browser, or send a test track (audio + Song Info message) to a group chat.
+                </p>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">Search songs</h2>
+              </div>
+              <form id="song-search-form" class="ban-form-row">
+                <select id="song-source" aria-label="Song source">
+                  <option value="audius" selected>Audius (Full track)</option>
+                  <option value="auto">Auto (Audius → iTunes)</option>
+                  <option value="itunes">iTunes (30s preview)</option>
+                </select>
+                <input id="song-query" type="text" placeholder="Song title or artist (e.g., lofi beats by chill)" required />
+                <input id="song-thread-id" type="text" class="mono" placeholder="Optional GC Thread ID to test send" />
+                <button type="submit" id="song-search-btn" class="btn btn-primary">Search</button>
+              </form>
+            </div>
+
+            <div id="song-player-panel" class="panel hidden">
+              <div class="panel-header">
+                <h2 id="song-player-title" class="panel-title">Now previewing</h2>
+                <span id="song-player-meta" class="panel-meta"></span>
+              </div>
+              <div class="song-player-wrap">
+                <audio id="song-audio" controls preload="none"></audio>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">Results</h2>
+                <span id="song-result-count" class="panel-meta tabular">0</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Track</th>
+                      <th>Source</th>
+                      <th class="num">Duration</th>
+                      <th class="num">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="song-results-body">
+                    <tr><td colspan="4" class="empty-cell">Search for a song to test audio lookup and playback.</td></tr>
                   </tbody>
                 </table>
               </div>
