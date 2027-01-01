@@ -1,5 +1,4 @@
 import { saveThread } from '../utils/db.js';
-import { react } from '../utils/messenger.js';
 import { getStrictUserName } from '../utils/users.js';
 import {
   generateZukiReply,
@@ -10,7 +9,7 @@ import {
 import { buildCard, SYMBOLS } from '../utils/symbols.js';
 import { toSansBold, toSmallCaps } from '../utils/fonts.js';
 
-async function sendZukiResponse({ api, event, text, config, user, thread, reply, registerReply }) {
+async function sendZukiResponse({ api, event, text, config, user, reply, registerReply }) {
   if (config?.aiEnabled === false) {
     return reply(`${SYMBOLS.warn} ${config?.aiName || 'Zuki'} AI is currently disabled in the dashboard.`);
   }
@@ -18,7 +17,6 @@ async function sendZukiResponse({ api, event, text, config, user, thread, reply,
     return reply(`${SYMBOLS.warn} No Groq API key saved yet. Add it in the **Zuki AI** tab on the dashboard.`);
   }
 
-  react(api, '💭', event.messageID);
   const speakerName = await getStrictUserName(api, user.uid, {
     mentionName: user?.name,
   });
@@ -34,7 +32,6 @@ async function sendZukiResponse({ api, event, text, config, user, thread, reply,
     });
 
     const sent = await reply(result.text);
-    react(api, SYMBOLS.check, event.messageID);
 
     if (sent?.messageID) {
       registerReply(sent.messageID, {
@@ -44,7 +41,6 @@ async function sendZukiResponse({ api, event, text, config, user, thread, reply,
     }
     return sent;
   } catch (err) {
-    react(api, SYMBOLS.cross, event.messageID);
     return reply(`${SYMBOLS.cross} ${config?.aiName || 'Zuki'} hit an error: ${err?.message || 'Try again.'}`);
   }
 }
