@@ -126,7 +126,9 @@ export default {
         difficulty,
         askedIds,
         replyNew: (msg) =>
-          api.sendMessage ? api.sendMessage({ body: msg }, String(event.threadID)) : reply(msg),
+          api.sendMessage
+            ? api.sendMessage({ body: msg }, String(event.threadID), undefined, event.isGroup === false)
+            : reply(msg),
       });
 
       registerReply(sent.messageID, {
@@ -166,7 +168,9 @@ export default {
           difficulty: session.difficulty,
           askedIds,
           replyNew: (msg) =>
-            api.sendMessage ? api.sendMessage({ body: msg }, String(event.threadID)) : reply(msg),
+            api.sendMessage
+              ? api.sendMessage({ body: msg }, String(event.threadID), undefined, event.isGroup === false)
+              : reply(msg),
         });
 
         registerReply(sent.messageID, {

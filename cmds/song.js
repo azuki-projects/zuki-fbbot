@@ -63,7 +63,8 @@ export default {
           attachment: audioStream,
         },
         event.threadID,
-        event.messageID
+        event.messageID,
+        { isSingleUser: event.isGroup === false }
       );
       audioSent = true;
     } catch (err) {

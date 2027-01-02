@@ -28,7 +28,7 @@
       <div class="auth-card">
         <div class="auth-brand-row">
           <span class="auth-brand">Messenger Bot Console</span>
-          <span id="auth-version" class="auth-version mono">v1.2.0</span>
+          <span id="auth-version" class="auth-version mono">v1.3.0</span>
         </div>
         <h1 id="auth-title" class="auth-title">Sign in</h1>
         <p id="auth-subtitle" class="auth-subtitle">
@@ -1065,6 +1065,15 @@
                 </p>
               </div>
               <div class="inline-actions">
+                <select id="log-source-filter" aria-label="Filter log source">
+                  <option value="all">All sources</option>
+                  <option value="receive">Receive</option>
+                  <option value="sent">Sent</option>
+                  <option value="event">Events</option>
+                  <option value="command">Commands</option>
+                  <option value="pm">PM only</option>
+                  <option value="system">Bot &amp; System</option>
+                </select>
                 <select id="log-filter" aria-label="Filter log level">
                   <option value="all">All levels</option>
                   <option value="info">Info</option>
@@ -1072,6 +1081,7 @@
                   <option value="warn">Warnings</option>
                   <option value="error">Errors</option>
                 </select>
+                <button type="button" id="log-json-toggle" class="btn btn-secondary">Expand JSON: Off</button>
                 <button type="button" id="clear-logs-btn" class="btn btn-secondary">Clear logs</button>
               </div>
             </div>

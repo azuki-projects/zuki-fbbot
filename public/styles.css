@@ -932,12 +932,16 @@ select:focus {
   overflow-y: auto;
 }
 
+.log-entry {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 4px 0;
+}
+
 .log-line {
   display: grid;
   grid-template-columns: 82px 72px 92px 1fr;
   gap: 12px;
-  padding: 2px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  align-items: start;
 }
 
 .log-time {
@@ -967,10 +971,74 @@ select:focus {
 
 .log-source {
   color: #cbd5e1;
+  font-weight: 500;
+}
+
+.log-source.source-receive {
+  color: #38bdf8;
+}
+
+.log-source.source-sent {
+  color: #4ade80;
+}
+
+.log-source.source-event {
+  color: #c084fc;
+}
+
+.log-source.source-command {
+  color: #facc15;
+}
+
+.log-msg-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .log-msg {
   color: #f1f5f9;
+  word-break: break-word;
+}
+
+.log-json-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.log-mini-btn {
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 4px;
+  padding: 1px 7px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.log-mini-btn:hover {
+  background: rgba(148, 163, 184, 0.25);
+  color: #ffffff;
+}
+
+.log-json {
+  margin: 6px 0 4px 270px;
+  padding: 10px 12px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 6px;
+  color: #bae6fd;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre-wrap;
   word-break: break-word;
 }
 
@@ -1128,5 +1196,8 @@ select:focus {
   .log-line {
     grid-template-columns: 1fr;
     gap: 2px;
+  }
+  .log-json {
+    margin-left: 0;
   }
 }

@@ -10,7 +10,15 @@ import {
   recordCommandLog,
 } from '../utils/db.js';
 import { tryConsumeCooldown, refundCooldown } from '../utils/cooldown.js';
-import { sendReply, getUserName, getThreadInfoSafe, getUserRole, roleLabel, react } from '../utils/messenger.js';
+import {
+  sendReply,
+  rememberThreadType,
+  getUserName,
+  getThreadInfoSafe,
+  getUserRole,
+  roleLabel,
+  react,
+} from '../utils/messenger.js';
 import { SYMBOLS } from '../utils/symbols.js';
 import { logger } from '../utils/logger.js';
 import { handleZukiMention, isZukiMentioned } from '../cmds/zuki.js';
@@ -144,6 +152,11 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
   if (!senderID || !threadID || !rawBody) return;
   if (!markMessageSeen(messageID)) return;
 
+  if (typeof event.isGroup === 'boolean') {
+    rememberThreadType(threadID, event.isGroup);
+  }
+  const sendOpts = { isSingleUser: event.isGroup === false };
+
   const config = await getConfig();
   if (!config.selfListen && botUid && senderID === String(botUid)) return;
 
@@ -199,7 +212,7 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
             commands: getCommandList(),
             getCommand,
             userRole: getUserRole(senderID, config, null),
-            reply: (msg) => sendReply(api, msg, threadID, messageID),
+            reply: (msg) => sendReply(api, msg, threadID, messageID, sendOpts),
             registerReply,
             removeReply: () => removeReply(event.messageReply.messageID),
           });
@@ -215,7 +228,7 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
           }
         } catch (err) {
           logger.error('reply', `${session.commandName}: ${err.message}`);
-          await sendReply(api, `Error handling reply: ${err.message}`, threadID, messageID);
+          await sendReply(api, `Error handling reply: ${err.message}`, threadID, messageID, sendOpts);
           return;
         }
       }
@@ -282,7 +295,7 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
         user: sender,
         botUid,
         registerReply,
-        sendReplyFn: (msg) => sendReply(api, msg, threadID, messageID),
+        sendReplyFn: (msg) => sendReply(api, msg, threadID, messageID, sendOpts),
       });
     }
     return;
@@ -328,7 +341,8 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
       api,
       `Access blocked. Your account is banned from using this bot.${sender.banReason ? `\nReason: ${sender.banReason}` : ''}`,
       threadID,
-      messageID
+      messageID,
+      sendOpts
     );
     return;
   }
@@ -368,12 +382,13 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
       api,
       `Permission denied. "${cmd.meta.name}" requires role: ${roleLabel(cmd.meta.role)}.`,
       threadID,
-      messageID
+      messageID,
+      sendOpts
     );
     return;
   }
 
-  const reply = (msg) => sendReply(api, msg, threadID, messageID);
+  const reply = (msg) => sendReply(api, msg, threadID, messageID, sendOpts);
 
   try {
     await cmd.execute({
@@ -405,7 +420,17 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
       status: 'ok',
     });
     onCommandStat?.(true);
-    logger.info('command', `${sender.name} (${senderID}) ran ${cmd.meta.name} ${parts.join(' ')}`.trim());
+    logger.info('command', `${sender.name} (${senderID}) ran ${cmd.meta.name} ${parts.join(' ')}`.trim(), {
+      command: cmd.meta.name,
+      args: parts,
+      prefix: usedPrefix || '',
+      chatType: event.isGroup === false ? 'pm' : 'gc',
+      threadID,
+      senderID,
+      senderName: sender.name,
+      messageID,
+      status: 'ok',
+    });
   } catch (err) {
     await recordCommandLog({
       command: cmd.meta.name,
@@ -417,7 +442,17 @@ export async function handleMessage({ api, event, botUid, onCommandStat }) {
       detail: err?.message || String(err),
     });
     onCommandStat?.(false);
-    logger.error('command', `Error in ${cmd.meta.name}: ${err?.message || err}`);
+    logger.error('command', `Error in ${cmd.meta.name}: ${err?.message || err}`, {
+      command: cmd.meta.name,
+      args: parts,
+      chatType: event.isGroup === false ? 'pm' : 'gc',
+      threadID,
+      senderID,
+      senderName: sender.name,
+      messageID,
+      status: 'error',
+      error: err?.message || String(err),
+    });
     await reply(`Command "${cmd.meta.name}" failed: ${err?.message || 'Unexpected error.'}`);
   }
 }

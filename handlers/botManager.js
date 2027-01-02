@@ -50,6 +50,34 @@ function loginWithWs3(appState, options) {
   });
 }
 
+function summarizeReceiveEvent(event) {
+  const attachments = Array.isArray(event.attachments)
+    ? event.attachments.slice(0, 10).map((att) => ({
+        type: att?.type || 'unknown',
+        name: att?.name || att?.filename || undefined,
+        id: att?.ID || att?.id || undefined,
+      }))
+    : [];
+  const mentions =
+    event.mentions && typeof event.mentions === 'object' ? Object.keys(event.mentions) : [];
+  const isGroup = event.isGroup !== false;
+  return {
+    direction: 'receive',
+    type: event.type || 'message',
+    chatType: isGroup ? 'gc' : 'pm',
+    isGroup,
+    threadID: String(event.threadID || ''),
+    senderID: String(event.senderID || ''),
+    messageID: String(event.messageID || ''),
+    replyToMessageID: event.messageReply?.messageID ? String(event.messageReply.messageID) : undefined,
+    body: typeof event.body === 'string' ? event.body.slice(0, 300) : '',
+    attachmentsCount: Array.isArray(event.attachments) ? event.attachments.length : 0,
+    ...(attachments.length > 0 ? { attachments } : {}),
+    ...(mentions.length > 0 ? { mentions } : {}),
+    timestamp: event.timestamp || Date.now(),
+  };
+}
+
 export async function startBot() {
   if (state.status === 'running' || state.status === 'starting') {
     return { ok: false, message: `Bot is already ${state.status}.`, status: getBotStatus() };
@@ -100,13 +128,23 @@ export async function startBot() {
 
     const emitter = await api.listenMqtt(async (err, event) => {
       if (err) {
-        logger.error('mqtt', err?.message || String(err));
+        logger.error('mqtt', err?.message || String(err), {
+          direction: 'receive',
+          error: err?.message || String(err),
+        });
         return;
       }
       if (!event) return;
 
       if (event.type === 'message' || event.type === 'message_reply') {
         state.messagesReceived += 1;
+        const receiveData = summarizeReceiveEvent(event);
+        const bodyPreview = receiveData.body ? ` "${receiveData.body.slice(0, 60)}"` : '';
+        logger.info(
+          'receive',
+          `${receiveData.chatType.toUpperCase()} ${event.type} from ${receiveData.senderID} in ${receiveData.threadID}${bodyPreview}`,
+          receiveData
+        );
         cacheMessageForResend(event, botUid);
         await handleMessage({
           api,
@@ -119,9 +157,30 @@ export async function startBot() {
         });
       } else if (event.type === 'message_unsend') {
         state.eventsReceived += 1;
+        logger.info('receive', `Unsent message ${event.messageID || ''} in ${event.threadID}`, {
+          direction: 'receive',
+          type: 'message_unsend',
+          threadID: String(event.threadID || ''),
+          senderID: String(event.senderID || ''),
+          messageID: String(event.messageID || ''),
+          timestamp: event.timestamp || Date.now(),
+        });
         await handleMessageUnsend({ api, event, botUid });
       } else if (event.type === 'event') {
         state.eventsReceived += 1;
+        logger.info(
+          'event',
+          `Event ${event.logMessageType || 'unknown'} in ${event.threadID}`,
+          {
+            direction: 'receive',
+            type: 'event',
+            logMessageType: event.logMessageType || '',
+            threadID: String(event.threadID || ''),
+            author: event.author ? String(event.author) : undefined,
+            logMessageBody: event.logMessageBody ? String(event.logMessageBody).slice(0, 300) : undefined,
+            logMessageData: event.logMessageData || undefined,
+          }
+        );
         await handleEvent({ api, event, botUid });
       }
     });

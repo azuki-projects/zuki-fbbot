@@ -14,10 +14,11 @@ const UID_REGEX = /^\d{5,25}$/;
 
 const FOLDER_META = {
   INBOX: { label: 'INBOX', emoji: '📥' },
-  PENDING: { label: 'PENDING REQUESTS', emoji: '📨' },
+  PENDING: { label: 'MESSAGE REQUESTS', emoji: '📨' },
   OTHER: { label: 'OTHER / FILTERED', emoji: '🗂' },
   ARCHIVED: { label: 'ARCHIVED', emoji: '🗄' },
   SPAM: { label: 'SPAM', emoji: '🚫' },
+  PM: { label: 'PRIVATE MESSAGES', emoji: '💬' },
 };
 
 function resolveThreadTitle(thread, botUid = '') {
@@ -54,28 +55,53 @@ function formatAgo(ts) {
   return `${Math.floor(diffSec / 86400)}d ago`;
 }
 
+function toEntry(t, folder, botUid) {
+  return {
+    num: 0,
+    threadID: String(t.threadID || ''),
+    name: resolveThreadTitle(t, botUid),
+    isGroup: Boolean(t.isGroup),
+    unreadCount: Number(t.unreadCount || 0),
+    snippet: truncateSnippet(t.snippet),
+    timestamp: t.timestamp || t.lastMessageTimestamp || 0,
+    memberCount: Array.isArray(t.participantIDs) ? t.participantIDs.length : 0,
+    folder,
+  };
+}
+
+function formatEntryLine(it, showFolderTag = false) {
+  const tag = it.isGroup ? 'GC' : 'PM';
+  const folderBadge = showFolderTag && it.folder && it.folder !== 'INBOX' ? ` · ${it.folder}` : '';
+  const unread = it.unreadCount > 0 ? ` · ${toSansBold(`${it.unreadCount} NEW`)}` : '';
+  const ago = formatAgo(it.timestamp);
+  const agoPart = ago ? ` · ${ago}` : '';
+  return `${toSansBold(`${it.num}.`)} ${toSansBold(it.name)} [${tag}${folderBadge}]${unread}\n   ${it.snippet}${agoPart}\n   ID: ${it.threadID}`;
+}
+
 function renderHelp(p = '') {
   return buildCard({
     title: `📥 ${toSansBold('INBOX MANAGER')}`,
-    subtitle: 'Bot Admin tool to view and approve/decline inbox requests.',
+    subtitle: 'Bot Admin tool to view and approve/decline inbox & PM requests.',
     body: [
-      `${toSansBold('1.')} ${p}inbox — List Inbox threads`,
-      `${toSansBold('2.')} ${p}inbox pending — List Pending message requests`,
-      `${toSansBold('3.')} ${p}inbox other — List Filtered / Other threads`,
-      `${toSansBold('4.')} ${p}inbox spam — List Spam threads`,
-      `${toSansBold('5.')} ${p}inbox archived — List Archived threads`,
-      `${toSansBold('6.')} ${p}inbox approve <# | tid | all> — Approve request`,
-      `${toSansBold('7.')} ${p}inbox decline <# | tid | all> — Move to Other`,
-      `${toSansBold('8.')} ${p}inbox delete <# | tid> — Delete thread`,
-      `${toSansBold('9.')} ${p}inbox info <# | tid> — View thread details`,
-      `${toSansBold('10.')} ${p}inbox send <# | tid> <msg> — Send message`,
+      `${toSansBold('1.')} ${p}inbox — List Inbox + Pending/Other requests`,
+      `${toSansBold('2.')} ${p}inbox pm — List all Private Messages (DMs & Requests)`,
+      `${toSansBold('3.')} ${p}inbox pending — List Pending + Other message requests`,
+      `${toSansBold('4.')} ${p}inbox other — List Filtered / Other threads`,
+      `${toSansBold('5.')} ${p}inbox spam — List Spam threads`,
+      `${toSansBold('6.')} ${p}inbox archived — List Archived threads`,
+      `${toSansBold('7.')} ${p}inbox approve <# | tid | all> — Approve request`,
+      `${toSansBold('8.')} ${p}inbox decline <# | tid | all> — Move to Other`,
+      `${toSansBold('9.')} ${p}inbox delete <# | tid> — Delete thread`,
+      `${toSansBold('10.')} ${p}inbox info <# | tid> — View thread details`,
+      `${toSansBold('11.')} ${p}inbox send <# | tid> <msg> — Send DM / GC message`,
     ],
-    footer: `Reply: pending · inbox · other · spam · archived`,
+    footer: `Reply: pm · pending · inbox · other · spam · archived`,
   });
 }
 
 function normalizeFolder(token) {
   const t = String(token || '').toLowerCase();
+  if (['pm', 'pms', 'dm', 'dms', 'private'].includes(t)) return 'PM';
   if (['pending', 'req', 'request', 'requests', 'message_requests'].includes(t)) return 'PENDING';
   if (['other', 'filtered', 'hidden'].includes(t)) return 'OTHER';
   if (['archived', 'archive'].includes(t)) return 'ARCHIVED';
@@ -93,13 +119,232 @@ function resolveTargetItem(token, sessionItems = []) {
   }
   if (UID_REGEX.test(clean)) {
     const existing = sessionItems.find((it) => String(it.threadID) === clean);
-    return existing || { num: null, threadID: clean, name: `Thread ${clean}`, isGroup: false };
+    return existing || { num: null, threadID: clean, name: `Thread ${clean}`, isGroup: undefined };
   }
   return null;
 }
 
-async function listFolderAndSend({ api, event, user, folder, reply, registerReply, botUid }) {
+async function listFolderAndSend({ api, user, folder, reply, registerReply, botUid }) {
   const meta = FOLDER_META[folder] || FOLDER_META.INBOX;
+
+  if (folder === 'INBOX') {
+    const [inboxRes, pendingRes, otherRes] = await Promise.all([
+      getThreadListSafe(api, 'INBOX', MAX_THREADS_SHOWN),
+      getThreadListSafe(api, 'PENDING', 10),
+      getThreadListSafe(api, 'OTHER', 10),
+    ]);
+
+    if (!inboxRes.ok && !pendingRes.ok && !otherRes.ok) {
+      const sent = await reply(`${SYMBOLS.cross} Could not load ${toSansBold('INBOX')}: ${inboxRes.error}`);
+      if (sent?.messageID) {
+        registerReply(sent.messageID, {
+          commandName: 'inbox',
+          ownerUid: String(user.uid),
+          folder: 'INBOX',
+          items: [],
+        });
+      }
+      return true;
+    }
+
+    const inboxEntries = (inboxRes.ok ? inboxRes.threads : [])
+      .slice(0, MAX_THREADS_SHOWN)
+      .map((t) => toEntry(t, 'INBOX', botUid));
+    const seenIds = new Set(inboxEntries.map((e) => e.threadID));
+
+    const reqEntries = [];
+    for (const [srcFolder, res] of [
+      ['PENDING', pendingRes],
+      ['OTHER', otherRes],
+    ]) {
+      if (!res.ok) continue;
+      for (const t of res.threads) {
+        const entry = toEntry(t, srcFolder, botUid);
+        if (!entry.threadID || seenIds.has(entry.threadID)) continue;
+        seenIds.add(entry.threadID);
+        reqEntries.push(entry);
+      }
+    }
+
+    const items = [];
+    const body = [];
+
+    if (inboxEntries.length > 0) {
+      for (const it of inboxEntries) {
+        it.num = items.length + 1;
+        items.push(it);
+        body.push(formatEntryLine(it, false));
+      }
+    } else {
+      body.push(`No threads found in ${toSansBold('INBOX')}.`);
+    }
+
+    if (reqEntries.length > 0) {
+      body.push('');
+      body.push(`📨 ${toSansBold(`MESSAGE REQUESTS (${reqEntries.length})`)}`);
+      for (const it of reqEntries.slice(0, 8)) {
+        it.num = items.length + 1;
+        items.push(it);
+        body.push(formatEntryLine(it, true));
+      }
+    }
+
+    if (!items.some((it) => !it.isGroup)) {
+      body.push('');
+      body.push(`${SYMBOLS.info} No non-E2EE PMs visible here. End-to-End Encrypted DMs are not exposed by Messenger's legacy API.`);
+    }
+
+    const subtitle = `Inbox: ${inboxEntries.length} · Requests (Pending/Other): ${reqEntries.length}`;
+    const footer =
+      reqEntries.length > 0
+        ? `Reply: approve <#> · decline <#> · pm · pending · send <#> <msg>`
+        : `Reply: pm · pending · info <#> · send <#> <msg> · archived`;
+
+    const sent = await reply(
+      buildCard({
+        title: `${meta.emoji} ${toSansBold(meta.label)} (${items.length})`,
+        subtitle,
+        body,
+        footer,
+      })
+    );
+
+    if (sent?.messageID) {
+      registerReply(sent.messageID, {
+        commandName: 'inbox',
+        ownerUid: String(user.uid),
+        folder: 'INBOX',
+        items,
+      });
+    }
+    return true;
+  }
+
+  if (folder === 'PM') {
+    const [inboxRes, pendingRes, otherRes] = await Promise.all([
+      getThreadListSafe(api, 'INBOX', 25),
+      getThreadListSafe(api, 'PENDING', 20),
+      getThreadListSafe(api, 'OTHER', 20),
+    ]);
+    if (!inboxRes.ok && !pendingRes.ok && !otherRes.ok) {
+      const sent = await reply(`${SYMBOLS.cross} Could not load PMs: ${inboxRes.error || pendingRes.error}`);
+      if (sent?.messageID) {
+        registerReply(sent.messageID, {
+          commandName: 'inbox',
+          ownerUid: String(user.uid),
+          folder: 'PM',
+          items: [],
+        });
+      }
+      return true;
+    }
+
+    const seen = new Set();
+    const items = [];
+    for (const [srcFolder, res] of [
+      ['INBOX', inboxRes],
+      ['PENDING', pendingRes],
+      ['OTHER', otherRes],
+    ]) {
+      if (!res.ok) continue;
+      for (const t of res.threads) {
+        if (t.isGroup) continue;
+        const entry = toEntry(t, srcFolder, botUid);
+        if (!entry.threadID || seen.has(entry.threadID)) continue;
+        seen.add(entry.threadID);
+        entry.num = items.length + 1;
+        items.push(entry);
+        if (items.length >= MAX_THREADS_SHOWN) break;
+      }
+      if (items.length >= MAX_THREADS_SHOWN) break;
+    }
+
+    const body = items.length
+      ? items.map((it) => formatEntryLine(it, true))
+      : [
+          `No standard PM threads found in Inbox, Pending, or Other.`,
+          `${SYMBOLS.info} Note: End-to-End Encrypted (E2EE) 1-on-1 Messenger chats are not exposed by Facebook's legacy API.`,
+        ];
+
+    const sent = await reply(
+      buildCard({
+        title: `${meta.emoji} ${toSansBold(meta.label)} (${items.length})`,
+        body,
+        footer: `Reply: approve <#> · decline <#> · send <#> <msg> · info <#> · inbox`,
+      })
+    );
+    if (sent?.messageID) {
+      registerReply(sent.messageID, {
+        commandName: 'inbox',
+        ownerUid: String(user.uid),
+        folder: 'PM',
+        items,
+      });
+    }
+    return true;
+  }
+
+  if (folder === 'PENDING') {
+    const [pendingRes, otherRes] = await Promise.all([
+      getThreadListSafe(api, 'PENDING', MAX_THREADS_SHOWN),
+      getThreadListSafe(api, 'OTHER', 10),
+    ]);
+    if (!pendingRes.ok && !otherRes.ok) {
+      const sent = await reply(`${SYMBOLS.cross} Could not load ${toSansBold(meta.label)}: ${pendingRes.error}`);
+      if (sent?.messageID) {
+        registerReply(sent.messageID, {
+          commandName: 'inbox',
+          ownerUid: String(user.uid),
+          folder: 'PENDING',
+          items: [],
+        });
+      }
+      return true;
+    }
+
+    const seen = new Set();
+    const items = [];
+    for (const [srcFolder, res] of [
+      ['PENDING', pendingRes],
+      ['OTHER', otherRes],
+    ]) {
+      if (!res.ok) continue;
+      for (const t of res.threads) {
+        const entry = toEntry(t, srcFolder, botUid);
+        if (!entry.threadID || seen.has(entry.threadID)) continue;
+        seen.add(entry.threadID);
+        entry.num = items.length + 1;
+        items.push(entry);
+        if (items.length >= MAX_THREADS_SHOWN) break;
+      }
+      if (items.length >= MAX_THREADS_SHOWN) break;
+    }
+
+    const body = items.length
+      ? items.map((it) => formatEntryLine(it, true))
+      : [
+          `No pending or filtered message requests found.`,
+          `${SYMBOLS.info} Note: Encrypted (E2EE) requests are hidden by Facebook's legacy API.`,
+        ];
+
+    const sent = await reply(
+      buildCard({
+        title: `${meta.emoji} ${toSansBold(meta.label)} (${items.length})`,
+        body,
+        footer: `Reply: approve <#> · decline <#> · approve all · delete <#> · inbox`,
+      })
+    );
+    if (sent?.messageID) {
+      registerReply(sent.messageID, {
+        commandName: 'inbox',
+        ownerUid: String(user.uid),
+        folder: 'PENDING',
+        items,
+      });
+    }
+    return true;
+  }
+
   const res = await getThreadListSafe(api, folder, MAX_THREADS_SHOWN);
   if (!res.ok) {
     const sent = await reply(`${SYMBOLS.cross} Could not load ${toSansBold(meta.label)}: ${res.error}`);
@@ -114,33 +359,20 @@ async function listFolderAndSend({ api, event, user, folder, reply, registerRepl
     return true;
   }
 
-  const threads = res.threads.slice(0, MAX_THREADS_SHOWN);
-  const items = threads.map((t, idx) => ({
-    num: idx + 1,
-    threadID: String(t.threadID || ''),
-    name: resolveThreadTitle(t, botUid),
-    isGroup: Boolean(t.isGroup),
-    unreadCount: Number(t.unreadCount || 0),
-    snippet: truncateSnippet(t.snippet),
-    timestamp: t.timestamp || t.lastMessageTimestamp || 0,
-    memberCount: Array.isArray(t.participantIDs) ? t.participantIDs.length : 0,
-    folder,
-  }));
+  const items = res.threads.slice(0, MAX_THREADS_SHOWN).map((t, idx) => {
+    const entry = toEntry(t, folder, botUid);
+    entry.num = idx + 1;
+    return entry;
+  });
 
   const body = items.length
-    ? items.map((it) => {
-        const tag = it.isGroup ? 'GC' : 'DM';
-        const unread = it.unreadCount > 0 ? ` · ${toSansBold(`${it.unreadCount} NEW`)}` : '';
-        const ago = formatAgo(it.timestamp);
-        const agoPart = ago ? ` · ${ago}` : '';
-        return `${toSansBold(`${it.num}.`)} ${toSansBold(it.name)} [${tag}]${unread}\n   ${it.snippet}${agoPart}\n   ID: ${it.threadID}`;
-      })
+    ? items.map((it) => formatEntryLine(it, false))
     : [`No threads found in ${toSansBold(meta.label)}.`];
 
   const footer =
-    folder === 'PENDING' || folder === 'OTHER' || folder === 'SPAM'
+    folder === 'OTHER' || folder === 'SPAM'
       ? `Reply: approve <#> · decline <#> · approve all · delete <#> · inbox`
-      : `Reply: info <#> · delete <#> · send <#> <msg> · pending · archived`;
+      : `Reply: info <#> · delete <#> · send <#> <msg> · pending · pm · inbox`;
 
   const sent = await reply(
     buildCard({
@@ -196,12 +428,35 @@ async function handleInboxAction({
   }
 
   if (sub === 'refresh' || sub === 'reload') {
-    return listFolderAndSend({ api, event, user, folder: activeFolder, reply, registerReply, botUid });
+    return listFolderAndSend({ api, user, folder: activeFolder, reply, registerReply, botUid });
   }
 
-  if (['list', 'inbox', 'all', 'pending', 'req', 'request', 'requests', 'message_requests', 'other', 'filtered', 'hidden', 'archived', 'archive', 'spam', 'junk'].includes(sub)) {
+  if (
+    [
+      'list',
+      'inbox',
+      'all',
+      'pm',
+      'pms',
+      'dm',
+      'dms',
+      'private',
+      'pending',
+      'req',
+      'request',
+      'requests',
+      'message_requests',
+      'other',
+      'filtered',
+      'hidden',
+      'archived',
+      'archive',
+      'spam',
+      'junk',
+    ].includes(sub)
+  ) {
     const folder = ['list', 'inbox', 'all'].includes(sub) ? 'INBOX' : normalizeFolder(sub);
-    return listFolderAndSend({ api, event, user, folder, reply, registerReply, botUid });
+    return listFolderAndSend({ api, user, folder, reply, registerReply, botUid });
   }
 
   // Approve or decline message request(s)
@@ -210,7 +465,7 @@ async function handleInboxAction({
     const targetArg = String(args[1] || '').trim().toLowerCase();
     if (!targetArg) {
       await sendCard(
-        `${SYMBOLS.warn} Usage: ${isApprove ? 'approve' : 'decline'} <# | threadID | all>\nReply: pending · inbox`,
+        `${SYMBOLS.warn} Usage: ${isApprove ? 'approve' : 'decline'} <# | threadID | all>\nReply: pending · pm · inbox`,
         activeFolder,
         sessionItems
       );
@@ -219,7 +474,10 @@ async function handleInboxAction({
 
     let targets = [];
     if (targetArg === 'all') {
-      if (sessionItems.length > 0 && activeFolder !== 'INBOX') {
+      const reqInSession = sessionItems.filter((it) => it.folder === 'PENDING' || it.folder === 'OTHER');
+      if (reqInSession.length > 0) {
+        targets = reqInSession.slice(0, MAX_BATCH);
+      } else if (sessionItems.length > 0 && activeFolder !== 'INBOX') {
         targets = sessionItems.slice(0, MAX_BATCH);
       } else {
         const fetched = await getThreadListSafe(api, 'PENDING', MAX_BATCH);
@@ -251,7 +509,7 @@ async function handleInboxAction({
       }
       if (!item || !UID_REGEX.test(String(item.threadID || ''))) {
         await sendCard(
-          `${SYMBOLS.warn} Invalid target "${args[1]}". Use a list number from ${toSansBold('inbox pending')} or a numeric Thread ID.\nReply: pending · inbox`
+          `${SYMBOLS.warn} Invalid target "${args[1]}". Use a list number from ${toSansBold('inbox')} / ${toSansBold('inbox pending')} or a numeric Thread ID.\nReply: pending · inbox`
         );
         return true;
       }
@@ -278,7 +536,7 @@ async function handleInboxAction({
       buildCard({
         title: `${isApprove ? '✔' : '🗂'} ${toSansBold(isApprove ? 'REQUEST APPROVED' : 'REQUEST DECLINED')}`,
         body: lines,
-        footer: `Reply: pending · inbox · other · refresh`,
+        footer: `Reply: pending · pm · inbox · other · refresh`,
       }),
       activeFolder,
       remaining
@@ -292,7 +550,7 @@ async function handleInboxAction({
     const item = resolveTargetItem(targetArg, sessionItems);
     if (!item || !UID_REGEX.test(String(item.threadID || ''))) {
       await sendCard(
-        `${SYMBOLS.warn} Usage: delete <# | threadID>\nReply: inbox · pending · other`
+        `${SYMBOLS.warn} Usage: delete <# | threadID>\nReply: inbox · pm · pending · other`
       );
       return true;
     }
@@ -317,7 +575,7 @@ async function handleInboxAction({
     const targetArg = String(args[1] || '').trim();
     const item = resolveTargetItem(targetArg, sessionItems);
     if (!item) {
-      await sendCard(`${SYMBOLS.warn} Usage: info <# | threadID>\nReply: inbox · pending`);
+      await sendCard(`${SYMBOLS.warn} Usage: info <# | threadID>\nReply: inbox · pm · pending`);
       return true;
     }
     let detail = item;
@@ -342,7 +600,7 @@ async function handleInboxAction({
         title: `💬 ${toSansBold(detail.name)}`,
         body: [
           `Thread ID: ${detail.threadID}`,
-          `Type: ${detail.isGroup ? 'Group Chat' : 'Direct Message'}`,
+          `Type: ${detail.isGroup ? 'Group Chat' : 'Direct Message (PM)'}`,
           `Members: ${detail.memberCount || 'N/A'}`,
           `Unread: ${detail.unreadCount ?? 0}`,
           `Last: ${detail.snippet || 'No message preview'}`,
@@ -355,20 +613,21 @@ async function handleInboxAction({
     return true;
   }
 
-  // Send message to a thread
+  // Send message to a thread (DM or GC)
   if (sub === 'send' || sub === 'msg') {
     const targetArg = String(args[1] || '').trim();
     const text = args.slice(2).join(' ').trim();
     const item = resolveTargetItem(targetArg, sessionItems);
     if (!item || !text) {
-      await sendCard(`${SYMBOLS.warn} Usage: send <# | threadID> <message>\nReply: inbox · pending`);
+      await sendCard(`${SYMBOLS.warn} Usage: send <# | threadID> <message>\nReply: inbox · pm · pending`);
       return true;
     }
     try {
-      await sendReply(api, text.slice(0, 1500), String(item.threadID));
+      const sendOpts = typeof item.isGroup === 'boolean' ? { isSingleUser: !item.isGroup } : {};
+      await sendReply(api, text.slice(0, 1500), String(item.threadID), undefined, sendOpts);
       react(api, SYMBOLS.check, event.messageID);
       await sendCard(
-        `${SYMBOLS.check} Sent message to ${toSansBold(item.name)} (${item.threadID}).\nReply: inbox · pending · info ${item.num || item.threadID}`
+        `${SYMBOLS.check} Sent message to ${toSansBold(item.name)} (${item.threadID}).\nReply: inbox · pm · pending · info ${item.num || item.threadID}`
       );
     } catch (err) {
       react(api, SYMBOLS.cross, event.messageID);
@@ -385,11 +644,11 @@ export default {
   meta: {
     name: 'inbox',
     aliases: ['inboxes', 'msgreq', 'requests'],
-    usage: 'inbox [pending|other|spam|archived|approve|decline|delete|info|send] [# | threadID]',
+    usage: 'inbox [pm|pending|other|spam|archived|approve|decline|delete|info|send] [# | threadID]',
     role: 2,
     category: 'Admin',
     cooldown: 3,
-    description: 'Bot Admin tool to list inbox/message requests, approve or decline pending chats, inspect, delete, or reply.',
+    description: 'Bot Admin tool to list inbox, PMs, and message requests, approve or decline chats, inspect, delete, or send messages.',
   },
   async execute(ctx) {
     return handleInboxAction(ctx);
@@ -401,7 +660,8 @@ export default {
     const tokens = clean.split(/\s+/).filter(Boolean);
     const first = tokens[0].toLowerCase();
     const valid = new Set([
-      'inbox', 'list', 'all', 'pending', 'req', 'request', 'requests', 'message_requests',
+      'inbox', 'list', 'all', 'pm', 'pms', 'dm', 'dms', 'private',
+      'pending', 'req', 'request', 'requests', 'message_requests',
       'other', 'filtered', 'hidden', 'archived', 'archive', 'spam', 'junk',
       'approve', 'accept', 'ok', 'decline', 'reject', 'deny', 'ignore', 'move',
       'delete', 'del', 'rm', 'remove', 'info', 'open', 'read', 'view',

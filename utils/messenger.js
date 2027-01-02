@@ -13,6 +13,23 @@ import { logger } from './logger.js';
 
 const MAX_BOT_SENT_IDS = 3000;
 const botSentMessageIds = new Set();
+const threadTypeCache = new Map();
+
+export function rememberThreadType(threadID, isGroup) {
+  if (!threadID || typeof isGroup !== 'boolean') return;
+  const key = String(threadID);
+  threadTypeCache.set(key, isGroup);
+  if (threadTypeCache.size > MAX_BOT_SENT_IDS) {
+    const oldest = threadTypeCache.keys().next().value;
+    threadTypeCache.delete(oldest);
+  }
+}
+
+export function getKnownThreadIsGroup(threadID) {
+  if (!threadID) return undefined;
+  const key = String(threadID);
+  return threadTypeCache.has(key) ? threadTypeCache.get(key) : undefined;
+}
 
 export function markBotSentMessage(messageID) {
   if (!messageID) return;
@@ -39,24 +56,178 @@ export async function unsendBotMessage(api, messageID) {
   return api.unsendMessage(cleanId);
 }
 
-export async function sendReply(api, message, threadID, replyToMessageID = undefined) {
+function summarizeOutgoingPayload(payload) {
+  if (!payload || typeof payload !== 'object') {
+    const text = String(payload ?? '');
+    return { body: text.slice(0, 300), bodyLength: text.length };
+  }
+  const rawAttachments = payload.attachment
+    ? Array.isArray(payload.attachment)
+      ? payload.attachment
+      : [payload.attachment]
+    : [];
+  const attachments = rawAttachments.slice(0, 10).map((item) => ({
+    type: item?.constructor?.name || typeof item,
+    ...(typeof item?.path === 'string' ? { path: item.path } : {}),
+  }));
+  const mentions = Array.isArray(payload.mentions)
+    ? payload.mentions.slice(0, 20).map((m) => ({
+        id: m?.id ? String(m.id) : undefined,
+        tag: m?.tag || undefined,
+      }))
+    : [];
+  const body = typeof payload.body === 'string' ? payload.body : '';
+  return {
+    body: body.slice(0, 300),
+    bodyLength: body.length,
+    ...(attachments.length > 0 ? { attachmentsCount: rawAttachments.length, attachments } : {}),
+    ...(mentions.length > 0 ? { mentionsCount: payload.mentions.length, mentions } : {}),
+  };
+}
+
+function logSentMessage({ transport, tid, singleFlag, replyId, payload, res }) {
+  const chatType = singleFlag ? 'pm' : 'gc';
+  const summary = summarizeOutgoingPayload(payload);
+  const msgId = res?.messageID ? String(res.messageID) : undefined;
+  const preview = summary.body ? ` "${summary.body.slice(0, 60)}"` : '';
+  logger.info(
+    'sent',
+    `${chatType.toUpperCase()} ${transport.toUpperCase()} -> ${tid}${msgId ? ` (${msgId})` : ''}${preview}`,
+    {
+      direction: 'sent',
+      transport,
+      chatType,
+      isSingleUser: Boolean(singleFlag),
+      threadID: tid,
+      messageID: msgId,
+      replyToMessageID: replyId,
+      ...summary,
+      timestamp: res?.timestamp || Date.now(),
+    }
+  );
+}
+
+export async function sendReply(api, message, threadID, replyToMessageID = undefined, options = {}) {
   if (!api || !threadID) return null;
+  const tid = String(threadID);
   const payload = typeof message === 'string' ? { body: message } : message;
   const replyId = typeof replyToMessageID === 'string' && replyToMessageID ? replyToMessageID : undefined;
+  const hasStreamAttachment = Boolean(payload && typeof payload === 'object' && payload.attachment);
 
-  // Use HTTP api.sendMessage first because it returns messageID (needed for interactive replies like blackjack/trivia)
+  if (typeof options?.isSingleUser === 'boolean') {
+    rememberThreadType(tid, !options.isSingleUser);
+  }
+  const knownIsGroup = getKnownThreadIsGroup(tid);
+  const explicitSingle =
+    typeof options?.isSingleUser === 'boolean'
+      ? options.isSingleUser
+      : typeof knownIsGroup === 'boolean'
+        ? !knownIsGroup
+        : undefined;
+  const primarySingle = explicitSingle ?? false;
+
+  // Use HTTP api.sendMessage first because it returns messageID (needed for interactive replies)
   if (typeof api.sendMessage === 'function') {
+    let lastHttpError = null;
     try {
-      const res = await api.sendMessage(payload, String(threadID), replyId, false);
+      const res = await api.sendMessage(payload, tid, replyId, primarySingle);
       if (res?.messageID) markBotSentMessage(res.messageID);
+      logSentMessage({ transport: 'http', tid, singleFlag: primarySingle, replyId, payload, res });
       return res;
     } catch (err) {
-      logger.warn('messenger', `sendMessage fallback to MQTT: ${err?.message || err}`);
+      lastHttpError = err;
     }
+
+    // Retry only when no readable stream attachment was consumed
+    if (!hasStreamAttachment) {
+      if (replyId) {
+        try {
+          const res = await api.sendMessage(payload, tid, undefined, primarySingle);
+          if (res?.messageID) markBotSentMessage(res.messageID);
+          logSentMessage({ transport: 'http', tid, singleFlag: primarySingle, replyId: undefined, payload, res });
+          return res;
+        } catch (err) {
+          lastHttpError = err;
+        }
+      }
+      if (explicitSingle === undefined) {
+        try {
+          const res = await api.sendMessage(payload, tid, replyId, !primarySingle);
+          rememberThreadType(tid, Boolean(primarySingle));
+          if (res?.messageID) markBotSentMessage(res.messageID);
+          logSentMessage({ transport: 'http', tid, singleFlag: !primarySingle, replyId, payload, res });
+          return res;
+        } catch (err) {
+          lastHttpError = err;
+        }
+        if (replyId) {
+          try {
+            const res = await api.sendMessage(payload, tid, undefined, !primarySingle);
+            rememberThreadType(tid, Boolean(primarySingle));
+            if (res?.messageID) markBotSentMessage(res.messageID);
+            logSentMessage({ transport: 'http', tid, singleFlag: !primarySingle, replyId: undefined, payload, res });
+            return res;
+          } catch (err) {
+            lastHttpError = err;
+          }
+        }
+      }
+    }
+
+    logger.warn(
+      'sent',
+      `HTTP send fallback to MQTT for ${tid}: ${lastHttpError?.message || lastHttpError}`,
+      {
+        direction: 'sent',
+        transport: 'http',
+        status: 'fallback_to_mqtt',
+        chatType: primarySingle ? 'pm' : 'gc',
+        isSingleUser: primarySingle,
+        threadID: tid,
+        replyToMessageID: replyId,
+        error: lastHttpError?.message || String(lastHttpError),
+      }
+    );
   }
 
   if (typeof api.sendMessageMqtt === 'function') {
-    return api.sendMessageMqtt(payload, String(threadID), replyId);
+    try {
+      const res = await api.sendMessageMqtt(payload, tid, replyId);
+      logSentMessage({ transport: 'mqtt', tid, singleFlag: primarySingle, replyId, payload, res });
+      return res;
+    } catch (err) {
+      if (!hasStreamAttachment && replyId) {
+        try {
+          const res = await api.sendMessageMqtt(payload, tid);
+          logSentMessage({ transport: 'mqtt', tid, singleFlag: primarySingle, replyId: undefined, payload, res });
+          return res;
+        } catch (retryErr) {
+          logger.error('sent', `MQTT send failed for ${tid}: ${retryErr?.message || retryErr}`, {
+            direction: 'sent',
+            transport: 'mqtt',
+            status: 'error',
+            chatType: primarySingle ? 'pm' : 'gc',
+            isSingleUser: primarySingle,
+            threadID: tid,
+            error: retryErr?.message || String(retryErr),
+            ...summarizeOutgoingPayload(payload),
+          });
+          throw retryErr;
+        }
+      }
+      logger.error('sent', `MQTT send failed for ${tid}: ${err?.message || err}`, {
+        direction: 'sent',
+        transport: 'mqtt',
+        status: 'error',
+        chatType: primarySingle ? 'pm' : 'gc',
+        isSingleUser: primarySingle,
+        threadID: tid,
+        replyToMessageID: replyId,
+        error: err?.message || String(err),
+        ...summarizeOutgoingPayload(payload),
+      });
+      throw err;
+    }
   }
 
   throw new Error('ws3-fca API instance has no available message sender.');
@@ -222,22 +393,138 @@ export function parseFbAjaxResponse(raw) {
   }
 }
 
+function formatThreadNodeSafe(mt) {
+  if (!mt || !mt.thread_key) return null;
+  const threadID = mt.thread_key.thread_fbid
+    ? String(mt.thread_key.thread_fbid)
+    : mt.thread_key.other_user_id
+      ? String(mt.thread_key.other_user_id)
+      : '';
+  if (!threadID) return null;
+  const edges = mt.all_participants?.edges || [];
+  const userInfo = edges
+    .map((d) => {
+      const actor = d?.node?.messaging_actor;
+      if (!actor?.id) return null;
+      return {
+        id: String(actor.id),
+        name: actor.name || actor.short_name || '',
+        firstName: actor.short_name || '',
+        vanity: actor.username || '',
+        thumbSrc: actor.big_image_src?.uri || '',
+        isFriend: Boolean(actor.is_viewer_friend),
+      };
+    })
+    .filter(Boolean);
+  const lastNode = mt.last_message?.nodes?.[0];
+  const isGroup = mt.thread_type === 'GROUP' || Boolean(mt.thread_key.thread_fbid);
+  return {
+    threadID,
+    threadName: mt.name || '',
+    name: mt.name || '',
+    participantIDs: userInfo.map((u) => u.id),
+    userInfo,
+    unreadCount: Number(mt.unread_count || 0),
+    messageCount: Number(mt.messages_count || 0),
+    timestamp: mt.updated_time_precise || mt.last_message?.timestamp_precise || 0,
+    isGroup,
+    folder: mt.folder || '',
+    snippet: lastNode?.snippet || '',
+    snippetSender: lastNode?.message_sender?.messaging_actor?.id || null,
+    lastMessageTimestamp: mt.last_message?.timestamp_precise || null,
+    threadType: isGroup ? 2 : 1,
+  };
+}
+
+function parseGraphqlBatchPayload(rawText) {
+  const cleaned = String(rawText || '').replace(/^for\s*\(\s*;\s*;\s*\)\s*;\s*/, '').trim();
+  if (!cleaned) return [];
+  try {
+    const parsed = JSON.parse(cleaned);
+    return Array.isArray(parsed) ? parsed : [parsed];
+  } catch {
+    const chunks = [];
+    for (const line of cleaned.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        chunks.push(JSON.parse(trimmed));
+      } catch {
+        // Ignore unparseable fragment
+      }
+    }
+    return chunks;
+  }
+}
+
 export async function getThreadListSafe(api, folder = 'INBOX', limit = 15) {
-  if (!api || typeof api.getThreadList !== 'function') {
+  if (!api || (typeof api.getThreadList !== 'function' && typeof api.httpPost !== 'function')) {
     return { ok: false, error: 'ws3-fca API instance does not support getThreadList.' };
   }
   const tag = ALLOWED_FOLDERS.has(String(folder || '').toUpperCase())
     ? String(folder).toUpperCase()
     : 'INBOX';
   const safeLimit = Math.max(1, Math.min(50, Math.floor(Number(limit) || 15)));
-  try {
-    const res = await api.getThreadList(safeLimit, null, [tag]);
-    const list = Array.isArray(res) ? res.filter(Boolean) : [];
-    return { ok: true, folder: tag, threads: list };
-  } catch (err) {
-    logger.warn('messenger', `getThreadList(${tag}) failed: ${err?.message || err}`);
-    return { ok: false, folder: tag, error: err?.message || `Failed to load ${tag} threads.` };
+
+  let primaryError = null;
+  if (typeof api.getThreadList === 'function') {
+    try {
+      const res = await api.getThreadList(safeLimit, null, [tag]);
+      const list = Array.isArray(res) ? res.filter(Boolean) : [];
+      for (const t of list) {
+        if (t?.threadID && typeof t.isGroup === 'boolean') {
+          rememberThreadType(t.threadID, t.isGroup);
+        }
+      }
+      return { ok: true, folder: tag, threads: list };
+    } catch (err) {
+      primaryError = err;
+    }
   }
+
+  // Null-safe GraphQL fallback in case ws3-fca's formatThreadGraphQLResponse crashed on null fields
+  if (typeof api.httpPost === 'function') {
+    try {
+      const form = {
+        queries: JSON.stringify({
+          o0: {
+            doc_id: '3426149104143726',
+            query_params: {
+              limit: safeLimit,
+              before: null,
+              tags: [tag],
+              includeDeliveryReceipts: true,
+              includeSeqID: false,
+            },
+          },
+        }),
+        batch_name: 'MessengerGraphQLThreadlistFetcher',
+      };
+      const raw = await api.httpPost('https://www.facebook.com/api/graphqlbatch/', form);
+      const chunks = parseGraphqlBatchPayload(raw);
+      const first = chunks.find((c) => c?.o0);
+      const nodes = first?.o0?.data?.viewer?.message_threads?.nodes;
+      if (Array.isArray(nodes)) {
+        const list = nodes.map(formatThreadNodeSafe).filter(Boolean);
+        for (const t of list) {
+          rememberThreadType(t.threadID, t.isGroup);
+        }
+        return { ok: true, folder: tag, threads: list };
+      }
+    } catch (fallbackErr) {
+      logger.warn(
+        'messenger',
+        `getThreadList(${tag}) fallback failed: ${fallbackErr?.message || fallbackErr}`
+      );
+    }
+  }
+
+  logger.warn('messenger', `getThreadList(${tag}) failed: ${primaryError?.message || primaryError}`);
+  return {
+    ok: false,
+    folder: tag,
+    error: primaryError?.message || `Failed to load ${tag} threads.`,
+  };
 }
 
 export async function handleMessageRequestSafe(api, threadID, accept = true) {

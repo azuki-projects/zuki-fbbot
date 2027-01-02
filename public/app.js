@@ -16,6 +16,8 @@
     category: 'Geography',
   };
   let allLogs = [];
+  let expandAllJson = false;
+  const expandedLogIds = new Set();
   let currentAudioObjectUrl = '';
   let sseSource = null;
   let pollTimer = null;
@@ -212,6 +214,7 @@
       });
       sseSource.addEventListener('clear', () => {
         allLogs = [];
+        expandedLogIds.clear();
         renderLogs();
       });
       sseSource.onerror = () => {
@@ -1251,26 +1254,88 @@
     }
   }
 
+  function matchesLogSource(entry, sourceFilter) {
+    if (!sourceFilter || sourceFilter === 'all') return true;
+    const src = String(entry.source || '').toLowerCase();
+    if (sourceFilter === 'pm') {
+      return src === 'pm' || entry.data?.chatType === 'pm' || entry.data?.isSingleUser === true;
+    }
+    if (sourceFilter === 'system') {
+      return !['receive', 'sent', 'event', 'command'].includes(src);
+    }
+    return src === sourceFilter;
+  }
+
   function renderLogs() {
-    const level = $('log-filter').value || 'all';
+    const level = $('log-filter')?.value || 'all';
+    const sourceFilter = $('log-source-filter')?.value || 'all';
     const box = $('log-stream');
+    const wasNearBottom =
+      box.scrollHeight <= box.clientHeight + 20 ||
+      box.scrollHeight - box.scrollTop - box.clientHeight < 60;
     box.textContent = '';
 
-    const list = allLogs.filter((entry) => level === 'all' || entry.level === level);
+    const list = allLogs.filter(
+      (entry) => (level === 'all' || entry.level === level) && matchesLogSource(entry, sourceFilter)
+    );
     if (list.length === 0) {
       box.appendChild(el('div', 'log-msg', 'No log entries yet.'));
       return;
     }
 
     for (const entry of list) {
+      const hasJson = entry.data !== undefined && entry.data !== null;
+      const isExpanded = hasJson && (expandAllJson || expandedLogIds.has(entry.id));
+
+      const wrapper = el('div', 'log-entry');
       const row = el('div', 'log-line');
       row.appendChild(el('span', 'log-time', formatTime(entry.timestamp)));
-      row.appendChild(el('span', `log-level ${entry.level}`, entry.level.toUpperCase()));
-      row.appendChild(el('span', 'log-source', entry.source));
-      row.appendChild(el('span', 'log-msg', entry.message));
-      box.appendChild(row);
+      row.appendChild(el('span', `log-level ${entry.level}`, String(entry.level || 'info').toUpperCase()));
+      row.appendChild(el('span', `log-source source-${entry.source || 'system'}`, entry.source));
+
+      const msgWrap = el('div', 'log-msg-wrap');
+      msgWrap.appendChild(el('span', 'log-msg', entry.message));
+      if (hasJson) {
+        const actions = el('span', 'log-json-actions');
+        const toggleBtn = el('button', 'log-mini-btn', isExpanded ? 'Hide JSON' : 'View JSON');
+        toggleBtn.type = 'button';
+        toggleBtn.addEventListener('click', () => {
+          if (expandAllJson) {
+            expandAllJson = false;
+            $('log-json-toggle').textContent = 'Expand JSON: Off';
+          }
+          if (expandedLogIds.has(entry.id)) expandedLogIds.delete(entry.id);
+          else expandedLogIds.add(entry.id);
+          renderLogs();
+        });
+        const copyBtn = el('button', 'log-mini-btn', 'Copy JSON');
+        copyBtn.type = 'button';
+        copyBtn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(JSON.stringify(entry.data, null, 2));
+            showToast('JSON copied to clipboard.', 'success');
+          } catch {
+            showToast('Could not copy JSON.', 'error');
+          }
+        });
+        actions.appendChild(toggleBtn);
+        actions.appendChild(copyBtn);
+        msgWrap.appendChild(actions);
+      }
+
+      row.appendChild(msgWrap);
+      wrapper.appendChild(row);
+
+      if (isExpanded) {
+        const pre = el('pre', 'log-json', JSON.stringify(entry.data, null, 2));
+        wrapper.appendChild(pre);
+      }
+      box.appendChild(wrapper);
     }
-    box.scrollTop = box.scrollHeight;
+
+    if (wasNearBottom) {
+      box.scrollTop = box.scrollHeight;
+    }
   }
 
   // Event bindings
@@ -1357,6 +1422,12 @@
   $('eco-sort').addEventListener('change', loadEconomy);
   $('cmd-search').addEventListener('input', renderCommands);
   $('log-filter').addEventListener('change', renderLogs);
+  $('log-source-filter').addEventListener('change', renderLogs);
+  $('log-json-toggle').addEventListener('click', () => {
+    expandAllJson = !expandAllJson;
+    $('log-json-toggle').textContent = expandAllJson ? 'Expand JSON: On' : 'Expand JSON: Off';
+    renderLogs();
+  });
 
   $('quiz-copy-skeleton-btn').addEventListener('click', async () => {
     const text = JSON.stringify(quizSkeleton, null, 2);
@@ -1519,6 +1590,7 @@
     try {
       await api('/api/logs', { method: 'DELETE' });
       allLogs = [];
+      expandedLogIds.clear();
       renderLogs();
       showToast('Logs cleared.', 'success');
     } catch (err) {

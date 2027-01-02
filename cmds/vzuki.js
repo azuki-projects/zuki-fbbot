@@ -49,7 +49,8 @@ async function sendVzukiVoiceReply({ api, event, text, config, user, reply, regi
         attachment: audioStream,
       },
       event.threadID,
-      event.messageID
+      event.messageID,
+      { isSingleUser: event.isGroup === false }
     );
     if (sent?.messageID) {
       registerReply(sent.messageID, {
